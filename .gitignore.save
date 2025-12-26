@@ -1,0 +1,7 @@
+# CMake build 폴더/파일 무시
+/build/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json

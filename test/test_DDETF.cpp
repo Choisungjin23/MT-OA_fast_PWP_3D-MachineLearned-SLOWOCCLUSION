@@ -1,0 +1,1872 @@
+// ********************************************************************
+//            DDETF(Double-Dense-Energy-Tracking-Framework)
+// author : Liu yang. 
+// E-mail : liuyang.k2@gmail.com
+// test data : 2019.06.12
+ 
+
+// c++
+#include <fstream>
+#include <iostream>
+
+// ros
+#include <ros/ros.h>
+
+// se3 -> SE3
+#include <TooN/se3.h>
+
+// Udp
+#include <Udp/Udp_Engine.h>
+
+// opencv
+#include <opencv2/opencv.hpp>
+
+// glfw3 warpper
+#include <opengl/glfw_window.h>
+
+// OpenGL Engine
+#include <opengl/old/mesh.h>
+#include <opengl/old/model.h>
+#include <opengl/shader.h>
+#include <opengl/texture2D.h>
+#include <opengl/mesh.h>
+#include <opengl/camera.h>
+#include <opengl/axis.h>
+
+// Glm matrix math
+#include <glm/glm.hpp>
+#define GLM_ENABLE_EXPERIMENTAL
+#include <glm/gtx/string_cast.hpp>
+#include <glm/gtx/quaternion.hpp>
+
+// xiema camera
+#include <m3api/xiApi.h>
+
+// cuda kernal warpper
+#include <CUDA/cuda_kernal_warpper.h>
+
+// cuda data
+#include <CUDA/cuda_data.h>
+
+// cuda opengl interop
+#include <cuda.h>
+#include <cuda_runtime.h>
+#include <cuda_gl_interop.h>
+
+// visionworks-nvx api
+#include <NVX/nvxcu.h>
+
+// cuda-visionworks type conventer
+#include <cuda_visionworks_type.h>
+
+// hostogram
+//#include <pwp3d/histogram.h>
+
+const int CAMERA_IMAGE_WIDTH = 512;
+const int CAMERA_IMAGE_HEIGHT = 512;
+
+const int GL_WINDOW_WIDTH = 512 * 2;
+const int GL_WINDOW_HEIGHT = 512;
+
+// camera parameter
+int camera_state = 0;
+int camera_first_move = 0;
+
+// mat4 for recognised object
+glm::mat4 object2_model_mat4(1.0);
+
+// flag for histogram calculating
+int flag_if_model2_histogram_initialized = 0;
+
+// flag for start/pause/end recognising
+
+bool flag_model2 = 0;
+bool flag_model2_recognise_start = 0;
+
+// flag for recording start
+bool flag_recording_start = 0;
+
+bool flag_only_sparse = false;
+
+// for save image
+unsigned char* ptr_00 = nullptr;
+unsigned char* ptr_01 = nullptr;
+
+class pwp3d:public glfw3_window{
+	//enum image_property{ WIDTH = 512, HEIGHT = 512};
+public:
+	pwp3d(){}
+	pwp3d(ros::NodeHandle& nh_);
+	~pwp3d(){}
+	
+	void Initilize() override;
+	void RunMainLoop() override;
+	void Destory_all() override;
+	
+	void framebuffer_size_callback_impl(GLFWwindow* window, int width, int height) override;
+	void processInput_impl(GLFWwindow* window) override;
+	void mouse_move_callback_impl(GLFWwindow* window, double dx, double dy) override;
+	void scroll_callback_impl(GLFWwindow* window, double dx, double dy) override;
+	void mouse_botton_callback_impl(GLFWwindow* window, int which_button, int if_press, int not_used) override;
+	
+private:
+
+    // ros node
+    ros::NodeHandle n;
+    
+    // opengl camera
+    CTargetCamera target_cam;
+    
+    Shader draw_model_shader;
+    Shader quad_shader;
+    Shader axis_shader;
+    
+    //frame_buffer frame;
+    
+    // Axis
+    axis original_axis;
+    
+    // cuda data
+    cudaData cuda_data;
+    
+    // histogram engine
+    //histogram histogram_engine;
+    
+    // Init framebuffer function
+    void FrameBuffer_Start_up(GLuint& fbo, GLuint& color_tex, GLuint& depth_tex, int width, int height);
+    void FrameBuffer_Start_up(GLuint& fbo, GLuint& color_tex0, GLuint& color_tex1, GLuint& depth_tex, int width, int height);
+    
+    // Framebuffer objects for object-1
+    GLuint fbo_object_scene;
+    GLuint object_scene_color0_texture;
+    GLuint object_scene_color1_texture;
+    GLuint object_scene_depth_texture;
+	
+	// Framebuffer objects for Visualized results
+    GLuint fbo_world_scene;
+    GLuint world_scene_color_texture;
+    GLuint world_scene_depth_texture;
+    
+	// Texture for Visualize results
+	Texture2D overlay_scene_color_tex;
+	
+	// Mesh for Visualize results
+	mesh left_quad;
+    mesh right_quad;
+    
+    // Cuda resources
+    cudaGraphicsResource* cuda_object_color_resource;
+    cudaGraphicsResource* cuda_object_depth_resource; // test depth interporate
+	cudaGraphicsResource* cuda_overlay_scene_color_resource;
+	
+};
+
+pwp3d::pwp3d(ros::NodeHandle& nh_):n(nh_){
+	cuda_object_color_resource = nullptr;
+	cuda_object_depth_resource = nullptr;
+	cuda_overlay_scene_color_resource = nullptr;
+	//g_CUDAGraphicsResource[2] = { 0, 0 }; // need two resources, first is the texture image of the framebuffer, second is the depth texture of the framebuffer, both are read-only. 
+}
+
+void pwp3d::FrameBuffer_Start_up(GLuint& fbo, GLuint& color_tex, GLuint& depth_tex, int width, int height){
+	// configour off-screen render frame buffer
+	glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+    glGenTextures(1, &color_tex);
+    glBindTexture(GL_TEXTURE_2D, color_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    glGenTextures(1, &depth_tex);
+    glBindTexture(GL_TEXTURE_2D, depth_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, width, height);
+    
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, color_tex, 0);
+    glFramebufferTexture(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, depth_tex, 0);
+
+    static const GLenum draw_buffers[] = { GL_COLOR_ATTACHMENT0 };
+    glDrawBuffers(1, draw_buffers);
+}
+
+void pwp3d::FrameBuffer_Start_up(GLuint& fbo, GLuint& color_tex0, GLuint& color_tex1, GLuint& depth_tex, int width, int height){
+	// configour off-screen render frame buffer
+	glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+
+    glGenTextures(1, &color_tex0);
+    glBindTexture(GL_TEXTURE_2D, color_tex0);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height);
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    
+    glGenTextures(1, &color_tex1);
+    glBindTexture(GL_TEXTURE_2D, color_tex1);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32F, width, height); // single channel float format for depth value
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    glGenTextures(1, &depth_tex);
+    glBindTexture(GL_TEXTURE_2D, depth_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, width, height);
+    
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, color_tex0, 0);
+    glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, color_tex1, 0);
+    glFramebufferTexture(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, depth_tex, 0);
+
+    static const GLenum draw_buffers[] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+    glDrawBuffers(2, draw_buffers);
+}
+
+void pwp3d::Initilize(){
+	// Init shader
+	draw_model_shader.Generate("/home/ubuntu-mate/catkin_research/src/pwp3d_perception/shader/load_model.vert", "/home/ubuntu-mate/catkin_research/src/pwp3d_perception/shader/load_model.frag");
+	quad_shader.Generate("/home/ubuntu-mate/catkin_research/src/pwp3d_perception/shader/quad_shader.vert", "/home/ubuntu-mate/catkin_research/src/pwp3d_perception/shader/quad_shader.frag");
+	axis_shader.Generate("/home/ubuntu-mate/catkin_research/src/pwp3d_perception/shader/axis_shader.vert", "/home/ubuntu-mate/catkin_research/src/pwp3d_perception/shader/axis_shader.frag");
+	
+	// Init camera
+	//setup the camera position and target
+	target_cam.SetPosition(glm::vec3(10.2,-20.2,-10.2));
+	target_cam.SetTarget(glm::vec3(0,0,0));
+	//also rotate the camera for proper orientation
+	glm::vec3 look =  glm::normalize(target_cam.GetTarget()-target_cam.GetPosition());
+
+	float yaw = glm::degrees(float(atan2(look.z, look.x)+M_PI/2));
+	float pitch = glm::degrees(asin(look.y));
+	auto rX = yaw;
+	auto rY = pitch;
+
+	target_cam.Rotate(rX,rY,0);
+	
+	// Init texture
+	overlay_scene_color_tex.Generate(CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT);
+	
+	// Init framebuffer
+	//frame.Generate(512, 512);
+	FrameBuffer_Start_up(fbo_object_scene, object_scene_color0_texture, object_scene_color1_texture, object_scene_depth_texture, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT);
+	FrameBuffer_Start_up(fbo_world_scene, world_scene_color_texture, world_scene_depth_texture, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT);
+	
+	// Register CUDA resource
+    cudaGraphicsGLRegisterImage(&cuda_object_color_resource, object_scene_color0_texture, GL_TEXTURE_2D, cudaGraphicsMapFlagsReadOnly);
+    cudaGraphicsGLRegisterImage(&cuda_object_depth_resource, object_scene_color1_texture, GL_TEXTURE_2D, cudaGraphicsMapFlagsReadOnly);
+    cudaGraphicsGLRegisterImage(&cuda_overlay_scene_color_resource, overlay_scene_color_tex.Get_ID(), GL_TEXTURE_2D, cudaGraphicsMapFlagsWriteDiscard);
+    
+	
+	// Init cuda data
+	cuda_data.Init(CAMERA_IMAGE_HEIGHT, CAMERA_IMAGE_WIDTH);
+	
+	// Init aixs
+	original_axis.Init();
+	
+	// Init quad coordinates
+	// Init left and right eye quad mesh
+	/* calculate aproperate quad coordinates */
+	auto tan_image = ((float)CAMERA_IMAGE_HEIGHT)/((float)CAMERA_IMAGE_WIDTH);
+	auto tan_window = ((float)GL_WINDOW_HEIGHT)/(((float)GL_WINDOW_WIDTH)/2.0f);
+	
+	auto h_scale = 1.0f;
+	auto w_scale = 1.0f;
+	
+	if(tan_image >= tan_window){
+		auto useful_image_width = (float)GL_WINDOW_HEIGHT / tan_image;
+		w_scale = useful_image_width / (((float)GL_WINDOW_WIDTH)/2.0f);
+	}else{
+		auto useful_image_height = (float)GL_WINDOW_WIDTH / 2.0 * tan_image;
+		h_scale = useful_image_height / ((float)GL_WINDOW_HEIGHT);
+	}
+	
+	/* left screen vertices, index */
+	const std::vector<float> left_eye_quad_vertices = {-1.0f * w_scale, -1.0f * h_scale, -0.0f, 0.0f, 1.0f, //left_bottom
+												-1.0f * w_scale, 1.0f * h_scale, 0.0f, 0.0f, 0.0f, // left_top
+												 0.0f * w_scale, -1.0f * h_scale, 0.0f, 1.0f, 1.0f, // right_bottom
+												 0.0f * w_scale, 1.0f * h_scale, 0.0f, 1.0f, 0.0f}; // right_top
+												 
+	const std::vector<unsigned int> left_eye_quad_index = { 0, 1, 2,
+															1, 3, 2 };
+															
+	/* right screen vertices, index */
+	const std::vector<float> right_eye_quad_vertices = {-0.0f * w_scale, -1.0f * h_scale, 0.0f, 0.0f, 1.0f, //left_bottom
+												-0.0f * w_scale, 1.0f * h_scale, 0.0f, 0.0f, 0.0f, // left_top
+												 1.0f * w_scale, -1.0f * h_scale, 0.0f, 1.0f, 1.0f, // right_bottom
+												 1.0f * w_scale, 1.0f * h_scale, 0.0f, 1.0f, 0.0f}; // right_top
+												 
+	const std::vector<unsigned int> right_eye_quad_index = { 0, 1, 2,
+															1, 3, 2 };
+																											
+	
+	left_quad.Init(left_eye_quad_vertices, left_eye_quad_index);
+	right_quad.Init(right_eye_quad_vertices, right_eye_quad_index);
+}
+
+void pwp3d::RunMainLoop(){
+	
+	////////////////////////////////////////////////////////////////////////////
+	///// Parameter For Semi-Dense energy based tracking framework //////////////
+	/////////////////////////////////////////////////////////////////////////////
+	int frame_rates = 400;//
+	int i_pwp_num = 1;//6
+	int i_sparse_num = 1;//6
+	
+	float model2_curve_setting = 1.2f; // [ >1.0 ] => driller
+	
+	float merge_alpha_f = 0.05f;
+	float merge_alpha_b = 0.01f;
+	
+	// Parameter for Gauss-Newton algorithm
+	float wn = .000001f; // bias param
+	float lamda = 0.00f; // damping param
+	float lamda_sparse = 0.0f;
+	
+	/////////////////////////////////////////
+    //// Model and Model Init Posture ///////
+    /////////////////////////////////////////
+   
+    Model Object_Model2("/home/ubuntu-mate/catkin_research/src/pwp3d_perception/resources/objects/Armadillo/Armadillo.obj");
+    //Model Object_Model2("/home/ubuntu-mate/catkin_research/src/pwp3d_perception/resources/objects/drill/driller.obj");
+    
+    object2_model_mat4 = glm::translate(object2_model_mat4, glm::vec3(0.0, 0.0, 1000.0));; // driller
+    //object2_model_mat4 = glm::rotate(object2_model_mat4, 3.14f, glm::vec3(-1.0f, 0.0f, 0.0f)); // drillers
+	//object2_model_mat4 = glm::rotate(object2_model_mat4, 1.57f, glm::vec3(-1.0f, 0.5f, 0.0f)); // drillers
+	//object2_model_mat4 = glm::scale(object2_model_mat4, glm::vec3(.001f, 0.001f, 0.001f));
+    
+    /// Initial update matrix
+    glm::mat4 update(1.0);
+    
+    //////////////////////////////////////
+	/////////// Camera Set-up ///////////
+	//////////////////////////////////////
+	
+	// Xiema camera Setting
+	/// image parameter
+	const int xiema_width = 512;
+	const int xiema_height = 512;
+	
+	/// default Xiema camera parameter
+	const int default_width = 1032;
+	const int default_height = 772;
+	
+	/// image buffer
+	XI_IMG camera_image;
+	memset(&camera_image,0,sizeof(camera_image));
+	camera_image.size = sizeof(XI_IMG);
+
+	HANDLE xiH = NULL;
+	XI_RETURN stat = XI_OK;
+
+	/// Retrieving a handle to the camera device 
+	printf("Opening camera...\n");
+	xiOpenDevice(0, &xiH);
+	
+	int dspl_max = 1;
+	xiGetParamInt(xiH, XI_PRM_DOWNSAMPLING XI_PRM_INFO_MAX, &dspl_max);
+	/// Setting maximum possible downsampling rate
+	xiSetParamInt(xiH, XI_PRM_DOWNSAMPLING, dspl_max);
+	
+	/// Setting "exposure" parameter (10ms=10000us)
+	xiSetParamInt(xiH,XI_PRM_ACQ_TIMING_MODE, XI_ACQ_TIMING_MODE_FRAME_RATE_LIMIT);
+	xiSetParamInt(xiH, XI_PRM_FRAMERATE, frame_rates);
+	xiSetParamInt(xiH, XI_PRM_EXPOSURE, 1000000 / frame_rates); // 400Hz
+	xiSetParamInt(xiH, XI_PRM_IMAGE_DATA_FORMAT, XI_RAW8);
+	
+	// camera instric matrix
+	float* device_memory_instric_matrix_K = new float[9];
+	device_memory_instric_matrix_K[0] = 1284.71267;
+	device_memory_instric_matrix_K[2] = 256.0;
+	device_memory_instric_matrix_K[4] = 1284.26934;
+	device_memory_instric_matrix_K[5] = 256.0;
+	device_memory_instric_matrix_K[8] = 1.0;
+	copy_to_device_memory(cuda_data.device_memory_instric_matrix_K, device_memory_instric_matrix_K, 9 * sizeof(float));
+	
+	float* device_memory_K_matrix_inverse = new float[9];
+	device_memory_K_matrix_inverse[0] = 0.0008;
+	device_memory_K_matrix_inverse[2] = -0.1994;
+	device_memory_K_matrix_inverse[4] = 0.0008;
+	device_memory_K_matrix_inverse[5] = -0.1993;
+	device_memory_K_matrix_inverse[8] = 1.0;
+	copy_to_device_memory(cuda_data.device_memory_K_matrix_inverse, device_memory_K_matrix_inverse, 9 * sizeof(float));
+	
+	//////////////////////////////
+	//// OpenGL setting //////////
+	//////////////////////////////
+	
+	/// Data For OpenGL COLOR and Depth image 
+	cv::Mat img_mask_buffer(height, width, CV_8UC1);
+    cv::Mat img_depth_buffer(height, width, CV_32FC1);
+    cuda_data.host_memory_gl_mask_image = img_mask_buffer.ptr<unsigned char>(0);
+	cuda_data.host_memory_gl_depth_image = img_depth_buffer.ptr<float>(0);
+	
+	/// View Matrix and Projection Matrix
+	float zn = 0.001f;
+	float zf = 2500.0f;
+	
+	/// Real-world camera View Matrix
+	draw_model_shader.use();
+	glm::mat4 realworld_camera_view_matrix(1.0f);
+	realworld_camera_view_matrix[1][1] = -1.0f;
+	realworld_camera_view_matrix[2][2] = -1.0f;
+	draw_model_shader.setMat4("view", realworld_camera_view_matrix);
+	
+	/// Visualize View Matrix
+	glm::mat4 visualize_camera_view_matrix = realworld_camera_view_matrix;
+	
+	// FrameBuffer Projection Matrix
+	//auto framebuffer_project_matrix = glm::perspective(glm::radians(45.0f), (float)CAMERA_IMAGE_WIDTH / (float)CAMERA_IMAGE_HEIGHT, zn, zf);
+	//framebuffer_project_matrix[1][1] *= -1.0f;
+	
+	glm::mat4 framebuffer_project_matrix(1.0f);
+	framebuffer_project_matrix[0][0] = device_memory_instric_matrix_K[0] * 2.0 / 512.0;
+	framebuffer_project_matrix[0][1] = 0.0f;
+	framebuffer_project_matrix[0][2] = 0.0f;
+	framebuffer_project_matrix[0][3] = 0.0f;
+	
+	framebuffer_project_matrix[1][0] = 0.0f;
+	framebuffer_project_matrix[1][1] = -device_memory_instric_matrix_K[4] * 2.0 / 512.0;
+	framebuffer_project_matrix[1][2] = 0.0f;
+	framebuffer_project_matrix[1][3] = 0.0f;
+	
+	framebuffer_project_matrix[2][0] = 0.0f;
+	framebuffer_project_matrix[2][1] = 0.0f;
+	framebuffer_project_matrix[2][2] = ( zn + zf )/( zn - zf );
+	framebuffer_project_matrix[2][3] = -1.0f;
+	
+	framebuffer_project_matrix[3][0] = 0.0f;
+	framebuffer_project_matrix[3][1] = -0.0f;
+	framebuffer_project_matrix[3][2] = 2 * zn * zf/( zn - zf );
+	framebuffer_project_matrix[3][3] = 0.0f;
+	
+	draw_model_shader.setMat4("projection", framebuffer_project_matrix);
+	draw_model_shader.unuse();
+	
+	/// Modify axis shader state
+	axis_shader.use();
+	axis_shader.setMat4("projection", framebuffer_project_matrix);
+	//axis_shader.setMat4("view", realworld_camera_view_matrix);
+	axis_shader.setMat4("model", glm::mat4(1.0f));
+	axis_shader.unuse();
+	
+	/// Default Buffer Projection Matrix
+	auto default_project_matrix = glm::perspective(glm::radians(45.0f), (float)CAMERA_IMAGE_WIDTH / (float)CAMERA_IMAGE_HEIGHT, zn, zf);
+	
+    /// Result Visualization 
+    cv::Mat result_image;
+	result_image.create(CAMERA_IMAGE_HEIGHT, CAMERA_IMAGE_WIDTH, CV_8UC3);
+	auto result_image_ptr = result_image.ptr<unsigned char>(0);
+	
+	//////////////////////////
+	/////// DEBUG ////////////
+    //////////////////////////
+    
+    /////////////////////////////////////////////
+    ////////////// CUDA Setting /////////////////
+    /////////////////////////////////////////////
+    
+    int reduction_size = CAMERA_IMAGE_HEIGHT * CAMERA_IMAGE_WIDTH;
+    		
+	/// CUDA STREAM DEFINEATION
+	
+	//cudaStream_t stream_1, stream_2;
+	//cudaStreamCreate(&stream_1);
+	//cudaStreamCreate(&stream_2);
+	
+	//for (int i = 0; i != 27; i++) cudaStreamCreate(&streams[i]);
+	//cublasHandle_t handle;
+	//cublasCreate_v2(&handle);
+	
+	////////////////////////////////////////
+	////// Visionworks CUDA API ////////////
+	////////////////////////////////////////
+	/// visionworks cuda api setup
+	// optical-flow param
+	// harris param
+	auto harris_k = 0.01;
+	auto harris_thresh = 10;
+	
+	// keypoint param
+	auto pyramid_level = 6;
+	auto keypoint_num = 512 * 512;
+	auto detector_cell_size = 18;
+	
+	// Lukas-algorithm param
+	auto lk_num_iters = 5;
+	auto lk_win_size = 6;
+	
+	size_t* num_items_dev_ptr_ = nullptr;
+	cudaMalloc((void **)&num_items_dev_ptr_, sizeof(size_t));
+	
+	// visionworks mask img
+	auto img_nvx_mask_gpu_memory = createImageU8(512, 512);
+	unsigned char* visionwork_type_gpu_mask_memory = (unsigned char*)img_nvx_mask_gpu_memory.planes[0].dev_ptr;
+	
+	// Format for current frames
+    nvxcu_df_image_e format_(NVXCU_DF_IMAGE_U8);
+    
+    uint32_t width_ = 512;
+    uint32_t height_ = 512;
+
+    // Pyramids for two successive frames
+    nvxcu_pitch_linear_pyramid_t cu_prevPyr_;
+    nvxcu_pitch_linear_pyramid_t cu_currPyr_;
+    
+    cu_prevPyr_ = createPyramidHalfScale(width_, height_, pyramid_level);
+    cu_currPyr_ = createPyramidHalfScale(width_, height_, pyramid_level);
+
+    // Points to track for two successive frames
+    nvxcu_plain_array_t cu_prevPts_;
+    nvxcu_plain_array_t cu_currPts_;
+    
+    cu_currPts_ = createArrayPoint2F(keypoint_num);
+    cu_prevPts_ = createArrayPoint2F(keypoint_num);
+
+    // Tracked points
+    nvxcu_plain_array_t cu_kp_curr_list_;
+    
+    cu_kp_curr_list_ = createArrayPoint2F(keypoint_num);
+
+    // Execution parameters
+    nvxcu_stream_exec_target_t cu_exec_stream_target;
+    
+    int currentDevice = -1;
+    cudaGetDevice(&currentDevice);
+
+    cudaDeviceProp props = { };
+    cudaGetDeviceProperties(&props, currentDevice);
+
+    cu_exec_stream_target.base.exec_target_type = NVXCU_STREAM_EXEC_TARGET;
+    cu_exec_stream_target.dev_prop = props;
+    cudaStreamCreate(&cu_exec_stream_target.stream);
+
+    // Border mode
+    nvxcu_border_t cu_border_;
+    
+    cu_border_.mode = NVXCU_BORDER_MODE_UNDEFINED;
+    cu_border_.constant_value.U8 = 0;
+    
+    // Nvx tmp buf 
+    nvxcu_tmp_buf_t cu_gauss_pyr_buf_;
+    nvxcu_tmp_buf_t cu_keypoints_buf_;
+    
+    // setup the visionworks cuda api buffer sizes
+    //
+    // Pyramids
+    //
+
+    nvxcu_tmp_buf_size_t cu_gauss_pyr_buf_size = nvxcuGaussianPyramid_GetBufSize(width_, height_, pyramid_level,
+																				NVXCU_SCALE_PYRAMID_HALF, &cu_border_, &cu_exec_stream_target.dev_prop);
+
+    cu_gauss_pyr_buf_.host_ptr = nullptr;
+    cu_gauss_pyr_buf_.dev_ptr = nullptr;
+        
+    if (cu_gauss_pyr_buf_size.host_buf_size != 0) {
+		cudaMallocHost(&cu_gauss_pyr_buf_.host_ptr, cu_gauss_pyr_buf_size.host_buf_size);
+    }
+    if (cu_gauss_pyr_buf_size.dev_buf_size != 0) {
+		cudaMalloc(&cu_gauss_pyr_buf_.dev_ptr, cu_gauss_pyr_buf_size.dev_buf_size);
+    }
+    
+    //
+    // Keypoints
+    //
+
+    nvxcu_tmp_buf_size_t cu_keypoints_buf_size = nvxcuHarrisTrack_GetBufSize(width_, height_, format_,
+																			NVXCU_TYPE_POINT2F,
+																			keypoint_num,
+																			detector_cell_size,
+																			&cu_exec_stream_target.dev_prop);
+
+    cu_keypoints_buf_.host_ptr = nullptr;
+    cu_keypoints_buf_.dev_ptr = nullptr;
+    if (cu_keypoints_buf_size.host_buf_size != 0) {
+		cudaMallocHost(&cu_keypoints_buf_.host_ptr, cu_keypoints_buf_size.host_buf_size);
+	}
+        
+    if (cu_keypoints_buf_size.dev_buf_size != 0) {
+		cudaMalloc(&cu_keypoints_buf_.dev_ptr, cu_keypoints_buf_size.dev_buf_size);
+    }
+    
+	/// cuda-visionwork api device ptr
+	auto img_nvx_gpu_memory = createImageC3U8(512, 512, 3);
+	unsigned char* visionwork_type_gpu24rgb_memory = (unsigned char*)img_nvx_gpu_memory.planes[0].dev_ptr;
+	
+	/// cuda memory for sparse energy
+	float* sparse_J0 = nullptr;
+	float* sparse_J1 = nullptr;
+	float* sparse_J2 = nullptr;
+	float* sparse_J3 = nullptr;
+	float* sparse_J4 = nullptr;
+	float* sparse_J5 = nullptr;
+	
+	float* sparse_J00 = nullptr;
+	float* sparse_J01 = nullptr;
+	float* sparse_J02 = nullptr;
+	float* sparse_J03 = nullptr;
+	float* sparse_J04 = nullptr;
+	float* sparse_J05 = nullptr;
+	
+	float* sparse_J11 = nullptr;
+	float* sparse_J12 = nullptr;
+	float* sparse_J13 = nullptr;
+	float* sparse_J14 = nullptr;
+	float* sparse_J15 = nullptr;
+	
+	float* sparse_J22 = nullptr;
+	float* sparse_J23 = nullptr;
+	float* sparse_J24 = nullptr;
+	float* sparse_J25 = nullptr;
+	
+	float* sparse_J33 = nullptr;
+	float* sparse_J34 = nullptr;
+	float* sparse_J35 = nullptr;
+	
+	float* sparse_J44 = nullptr;
+	float* sparse_J45 = nullptr;
+	
+	float* sparse_J55 = nullptr;
+	
+	float* sparse_residual = nullptr;
+	
+	init_device_memory(sparse_J0, keypoint_num * 4);
+	init_device_memory(sparse_J1, keypoint_num * 4);
+	init_device_memory(sparse_J2, keypoint_num * 4);
+	init_device_memory(sparse_J3, keypoint_num * 4);
+	init_device_memory(sparse_J4, keypoint_num * 4);
+	init_device_memory(sparse_J5, keypoint_num * 4);
+	
+	init_device_memory(sparse_J00, keypoint_num * 4);
+	init_device_memory(sparse_J01, keypoint_num * 4);
+	init_device_memory(sparse_J02, keypoint_num * 4);
+	init_device_memory(sparse_J03, keypoint_num * 4);
+	init_device_memory(sparse_J04, keypoint_num * 4);
+	init_device_memory(sparse_J05, keypoint_num * 4);
+	
+	init_device_memory(sparse_J11, keypoint_num * 4);
+	init_device_memory(sparse_J12, keypoint_num * 4);
+	init_device_memory(sparse_J13, keypoint_num * 4);
+	init_device_memory(sparse_J14, keypoint_num * 4);
+	init_device_memory(sparse_J15, keypoint_num * 4);
+	
+	init_device_memory(sparse_J22, keypoint_num * 4);
+	init_device_memory(sparse_J23, keypoint_num * 4);
+	init_device_memory(sparse_J24, keypoint_num * 4);
+	init_device_memory(sparse_J25, keypoint_num * 4);
+	
+	init_device_memory(sparse_J33, keypoint_num * 4);
+	init_device_memory(sparse_J34, keypoint_num * 4);
+	init_device_memory(sparse_J35, keypoint_num * 4);
+	
+	init_device_memory(sparse_J44, keypoint_num * 4);
+	init_device_memory(sparse_J45, keypoint_num * 4);
+	
+	init_device_memory(sparse_J55, keypoint_num * 4);
+	
+	init_device_memory(sparse_residual, keypoint_num * 4);
+	
+	////////////////////////////////////////
+	///// Data Structures for Twist ////////
+	////////////////////////////////////////
+	float* result_vector = new float[27]; // result from gpu memory
+	
+	cv::Mat hessian = cv::Mat::zeros(6, 6, CV_32FC1);
+	cv::Mat jacobin_vector = cv::Mat::zeros(6, 1, CV_32FC1);
+	cv::Mat twist = cv::Mat::zeros(6, 1, CV_32FC1);
+	
+	auto hessian_ptr = hessian.ptr<float>(0);
+	auto jacobin_vector_ptr = jacobin_vector.ptr<float>(0);
+	auto twist_ptr = twist.ptr<float>(0);
+	
+	// for recording result
+	//unsigned char* memory_for_result_img = new unsigned char[4718592000];
+	
+	/////////////////////////////////////////
+	///////////// Main Loop Parameter////////
+	/////////////////////////////////////////
+	
+	// for test architecture
+	bool flag_new_frame = true;
+	
+	bool FIRST_FRAME = true;
+	
+	// for test lukas optical-flow
+	int *num_of_keypoints = new int; // test harris corner
+	float * curr_keypoints_array = new float[keypoint_num * 2]();
+	float * prev_keypoints_array = new float[keypoint_num * 2]();
+	
+	// for DEBUG
+    cv::Mat image1_;
+	image1_.create(512, 512, CV_8UC1);
+	auto image1_ptr = image1_.ptr<unsigned char>(0);
+	
+	cv::Mat image2_;
+	image2_.create(512, 512, CV_8UC1);
+	auto image2_ptr = image2_.ptr<unsigned char>(0);
+	
+	cv::Mat imagergb_;
+	imagergb_.create(512, 512, CV_8UC3);
+	auto img_rgb_ptr = imagergb_.ptr<unsigned char>(0);
+	
+	// raw8 data ptr from camera
+	unsigned char* gpu_memory_raw_image_ptr = nullptr;
+	init_device_memory(gpu_memory_raw_image_ptr, 1032 * 772);
+	
+	printf("Starting acquisition...\n");
+	xiStartAcquisition(xiH);
+	while(!glfwWindowShouldClose(window)){
+		
+		if (flag_only_sparse){
+			i_pwp_num = 0;
+		}else{
+			i_pwp_num = 1;
+		}
+		
+		// input
+		// -----
+		processInput(window);
+		
+		// openGL set-up
+		/// use user-defined framebuffer
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo_object_scene);
+		
+		/// modify view port
+		glViewport(0, 0, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT);
+		
+		/// enable depth test
+		glEnable(GL_DEPTH_TEST);
+		
+		/// render mode
+		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+		
+		/// shader on
+		draw_model_shader.use();
+		draw_model_shader.setMat4("projection", framebuffer_project_matrix);
+		draw_model_shader.setMat4("view", realworld_camera_view_matrix);
+		draw_model_shader.unuse();
+		
+		// render object, then map color/depth info to CUDA memory
+		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+		draw_model_shader.use();
+		draw_model_shader.setMat4("model", object2_model_mat4);
+		Object_Model2.Draw();
+		draw_model_shader.unuse();
+		
+		{
+			/// Get rendered color data then mapping to GPU
+			cudaArray_t Arr_color;
+			cudaGraphicsMapResources(1, &cuda_object_color_resource, 0);
+			cudaGraphicsSubResourceGetMappedArray(&Arr_color, cuda_object_color_resource, 0, 0);
+			cudaMemcpy2DFromArray(cuda_data.device_memory_gl_cuda_interop_color_memory, CAMERA_IMAGE_WIDTH * 4, Arr_color, 0, 0, CAMERA_IMAGE_WIDTH * 4, CAMERA_IMAGE_HEIGHT, cudaMemcpyDeviceToDevice);
+			cudaGraphicsUnmapResources(1, &cuda_object_color_resource, 0);// Once completed, Dont forgot to Unmap opengl texture from gpu resources
+				
+			/// Get rendered depth data then mapping to GPU
+			cudaArray_t Arr_depth;
+			cudaGraphicsMapResources(1, &cuda_object_depth_resource, 0);
+			cudaGraphicsSubResourceGetMappedArray(&Arr_depth, cuda_object_depth_resource, 0, 0);
+			cudaMemcpy2DFromArray(cuda_data.device_memory_gl_depth_image, CAMERA_IMAGE_WIDTH * 4, Arr_depth, 0, 0, CAMERA_IMAGE_WIDTH * 4, CAMERA_IMAGE_HEIGHT, cudaMemcpyDeviceToDevice);
+			cudaGraphicsUnmapResources(1, &cuda_object_depth_resource, 0);// Once completed, Dont forgot to Unmap opengl texture from gpu resources
+			
+			launch_kernal_image_binary(visionwork_type_gpu_mask_memory, cuda_data.device_memory_gl_cuda_interop_color_memory, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT, 10);
+		}
+		
+		// Get camera image and Update to gpu
+		xiGetImage(xiH, 1000, &camera_image);
+		unsigned char* raw8_image_ptr = (unsigned char*)camera_image.bp;
+		copy_to_device_memory(gpu_memory_raw_image_ptr, raw8_image_ptr, 1032 * 772);
+		
+		/// debayer the image to 'BGR'
+		launch_kernal_image_debayer(visionwork_type_gpu24rgb_memory, gpu_memory_raw_image_ptr, 1032, 772, 260, 130, 512, 512);
+
+		// start timer
+		auto start_time = glfwGetTime();
+		
+		// Sparse energy loop
+		/// Process Start ---------------------------------
+		// check if optical-flow has initialized
+		if (FIRST_FRAME){
+			
+			/// get top-level pyramid base pointer
+			nvxcu_pitch_linear_image_t cu_frameGray = cu_currPyr_.levels[0];
+			
+			/// convert rgb frame to grey image
+			nvxcuColorConvert(&img_nvx_gpu_memory.base, &cu_frameGray.base, NVXCU_COLOR_SPACE_DEFAULT, NVXCU_CHANNEL_RANGE_FULL, &cu_exec_stream_target.base);
+			
+		
+			nvxcuGaussianPyramid(&cu_currPyr_.base, &cu_gauss_pyr_buf_, &cu_border_, &cu_exec_stream_target.base);
+
+			//std::swap(cu_currPyr_, cu_prevPyr_);
+                                     
+            FIRST_FRAME = false;
+		}
+		
+		if (flag_model2 && flag_model2_recognise_start){
+		
+			// process Lukas algorithm to find correspond points
+			/// Swap buffers
+			/// TODO : check the speed of cudaMemcopy function
+			std::swap(cu_currPyr_, cu_prevPyr_);
+
+			/// Main processing
+
+			nvxcu_image_t * cu_frameGray = &cu_currPyr_.levels[0].base;
+
+			nvxcuColorConvert(&img_nvx_gpu_memory.base, cu_frameGray, NVXCU_COLOR_SPACE_DEFAULT, NVXCU_CHANNEL_RANGE_FULL, &cu_exec_stream_target.base);
+
+			nvxcuGaussianPyramid(&cu_currPyr_.base, &cu_gauss_pyr_buf_, &cu_border_, &cu_exec_stream_target.base);
+
+			cudaStreamSynchronize(cu_exec_stream_target.stream);
+		
+			/// copy key-points to CUDA memory
+			//
+			/*
+			// get prev keyPoints
+			cudaMemcpy(num_of_keypoints, cu_prevPts_.num_items_dev_ptr, 4, cudaMemcpyDeviceToHost); //this number is limited
+			cudaMemcpy(&prev_keypoints_array[0], cu_prevPts_.dev_ptr, 4 * 2 * (*num_of_keypoints), cudaMemcpyDeviceToHost);
+		
+			// get curr keyPoints
+			cudaMemcpy(&curr_keypoints_array[0], cu_kp_curr_list_.dev_ptr, 4 * 2 * (*num_of_keypoints), cudaMemcpyDeviceToHost);
+		
+			copy_to_host_memory(img_rgb_ptr, visionwork_type_gpu24rgb_memory, 512 * 512 * 3);
+		
+			// draw optical flow
+			for (int i = 0; i != (*num_of_keypoints); i++){
+				//cv::circle(image, cv::Point(prev_keypoints_array[i * 2], prev_keypoints_array[i * 2 + 1]), 1, cv::Scalar(0,255,0), -1);
+				//cv::circle(image, cv::Point(prev_keypoints_array[i * 2], prev_keypoints_array[i * 2 + 1]), 8, cv::Scalar(0,255,0));
+			
+				//cv::circle(image, cv::Point(curr_keypoints_array[i * 2], curr_keypoints_array[i * 2 + 1]), 1, cv::Scalar(0,0,255), -1);
+				//cv::circle(image, cv::Point(curr_keypoints_array[i * 2], curr_keypoints_array[i * 2 + 1]), 8, cv::Scalar(0,0,255));
+			
+			
+				// TODO : make residual robust
+				auto resudual = (prev_keypoints_array[i * 2] - curr_keypoints_array[i * 2]) * (prev_keypoints_array[i * 2] - curr_keypoints_array[i * 2]) + (prev_keypoints_array[i * 2 + 1] - curr_keypoints_array[i * 2 + 1]) * (prev_keypoints_array[i * 2 + 1] - curr_keypoints_array[i * 2 + 1]);
+				//std::cout<<"residual ["<<i<<"] :"<< resudual <<std::endl;
+			
+				if (resudual < 100){
+					cv::arrowedLine(imagergb_, 
+									cv::Point(prev_keypoints_array[i * 2], prev_keypoints_array[i * 2 + 1]), 
+									cv::Point(curr_keypoints_array[i * 2], curr_keypoints_array[i * 2 + 1]),
+									cv::Scalar(255,0,255), // color
+									3,  //thickness
+									8,  //line_type
+									0,  //shift
+									1); //tipLength
+				}
+			}
+		
+			cv::imshow("Optical-flow img", imagergb_);
+			cv::waitKey(1);
+			*/
+			
+			
+			// debug sparse energy kernel
+			//cudaMemcpy(image1_ptr, cu_prevPyr_.levels[0].planes[0].dev_ptr, 512 * 512, cudaMemcpyDeviceToHost);
+			//cudaMemcpy(image2_ptr, cu_currPyr_.levels[0].planes[0].dev_ptr, 512 * 512, cudaMemcpyDeviceToHost);
+			
+			//cv::imshow("prev-8u", image1_);
+			//cv::imshow("curr-8u", image2_);
+			//cv::waitKey(1);
+			
+			
+			//
+			// optimize dense energy loop
+			for ( int k = 0; k != i_sparse_num; k++ ){
+			
+				/**/
+				// Optimize dense energy 
+				// DEBUG this.
+				/**/
+				launch_kernal_optimize_dense_energy(sparse_J0, sparse_J1, sparse_J2, sparse_J3, sparse_J4, sparse_J5,
+													sparse_J00, sparse_J01, sparse_J02, sparse_J03, sparse_J04, sparse_J05,
+													sparse_J11, sparse_J12, sparse_J13, sparse_J14, sparse_J15,
+													sparse_J22, sparse_J23, sparse_J24, sparse_J25,
+													sparse_J33, sparse_J34, sparse_J35, 
+													sparse_J44, sparse_J45,
+													sparse_J55,
+													sparse_residual,
+													(unsigned char*)cu_prevPyr_.levels[0].planes[0].dev_ptr,  // prev image ptr
+													(unsigned char*)cu_currPyr_.levels[0].planes[0].dev_ptr,  // curr image ptr
+													visionwork_type_gpu_mask_memory, // curr mask image 
+													cuda_data.device_memory_gl_depth_image, // curr depth image
+													1.2f, // smooth parameter
+													1.0f, //lamda
+													cuda_data.device_memory_instric_matrix_K,  // camera matrix
+													cuda_data.device_memory_K_matrix_inverse,  // inverse camera matrix
+													zf, zn, 
+													CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT);
+				
+				// redunct matrix for jacobian and hessian					     
+				launch_kernal_reduction_multi_array(sparse_J0, sparse_J1, sparse_J2, sparse_J3, sparse_J4, sparse_J5,
+											     sparse_J00, sparse_J01, sparse_J02, sparse_J03, sparse_J04, sparse_J05,
+												 sparse_J11, sparse_J12, sparse_J13, sparse_J14, sparse_J15,
+												 sparse_J22, sparse_J23, sparse_J24, sparse_J25,
+												 sparse_J33, sparse_J34, sparse_J35, 
+												 sparse_J44, sparse_J45,
+												 sparse_J55,
+												 sparse_J0, sparse_J1, sparse_J2, sparse_J3, sparse_J4, sparse_J5,
+											     sparse_J00, sparse_J01, sparse_J02, sparse_J03, sparse_J04, sparse_J05,
+												 sparse_J11, sparse_J12, sparse_J13, sparse_J14, sparse_J15,
+												 sparse_J22, sparse_J23, sparse_J24, sparse_J25,
+												 sparse_J33, sparse_J34, sparse_J35, 
+												 sparse_J44, sparse_J45,
+												 sparse_J55, 512 * 512);
+				launch_kernal_merge_result_matrix(cuda_data.device_memory_result_matrix, 
+												  sparse_J0, sparse_J1, sparse_J2, sparse_J3, sparse_J4, sparse_J5,
+											     sparse_J00, sparse_J01, sparse_J02, sparse_J03, sparse_J04, sparse_J05,
+												 sparse_J11, sparse_J12, sparse_J13, sparse_J14, sparse_J15,
+												 sparse_J22, sparse_J23, sparse_J24, sparse_J25,
+												 sparse_J33, sparse_J34, sparse_J35, 
+												 sparse_J44, sparse_J45,
+												 sparse_J55);
+												 
+				// solve linear equation on CPU
+				/// copy jacobin vector and hessian matrix to host memory
+				copy_to_host_memory(&result_vector[0], cuda_data.device_memory_result_matrix, 27 * sizeof(float));
+			
+				/// assign jacobian
+				jacobin_vector_ptr[0] = result_vector[0] + 1e-8;
+				jacobin_vector_ptr[1] = result_vector[1] + 1e-8;
+				jacobin_vector_ptr[2] = result_vector[2] + 1e-8; 
+				jacobin_vector_ptr[3] = result_vector[3] + 1e-8;
+				jacobin_vector_ptr[4] = result_vector[4] + 1e-8;
+				jacobin_vector_ptr[5] = result_vector[5] + 1e-8;
+		
+				/// assign hessian row1
+				hessian_ptr[0] = result_vector[6] + 1e-8;
+				hessian_ptr[1] = result_vector[7] + 1e-8;
+				hessian_ptr[2] = result_vector[8] + 1e-8;
+				hessian_ptr[3] = result_vector[9] + 1e-8;
+				hessian_ptr[4] = result_vector[10] + 1e-8;
+				hessian_ptr[5] = result_vector[11] + 1e-8;
+		
+				/// assign hessian row2
+				hessian_ptr[6] = result_vector[7] + 1e-8;
+				hessian_ptr[7] = result_vector[12] + 1e-8;
+				hessian_ptr[8] = result_vector[13] + 1e-8;
+				hessian_ptr[9] = result_vector[14] + 1e-8;
+				hessian_ptr[10] = result_vector[15] + 1e-8;
+				hessian_ptr[11] = result_vector[16] + 1e-8;
+		
+				/// assign hessian row3
+				hessian_ptr[12] = result_vector[8] + 1e-8;
+				hessian_ptr[13] = result_vector[13] + 1e-8;
+				hessian_ptr[14] = result_vector[17] + 1e-8;
+				hessian_ptr[15] = result_vector[18] + 1e-8;
+				hessian_ptr[16] = result_vector[19] + 1e-8;
+				hessian_ptr[17] = result_vector[20] + 1e-8;
+		
+				/// assign hessian row4
+				hessian_ptr[18] = result_vector[9] + 1e-8;
+				hessian_ptr[19] = result_vector[14] + 1e-8;
+				hessian_ptr[20] = result_vector[18] + 1e-8;
+				hessian_ptr[21] = result_vector[21] + 1e-8;
+				hessian_ptr[22] = result_vector[22] + 1e-8;
+				hessian_ptr[23] = result_vector[23] + 1e-8;
+		
+				/// assign hessian row5
+				hessian_ptr[24] = result_vector[10] + 1e-8;
+				hessian_ptr[25] = result_vector[15] + 1e-8;
+				hessian_ptr[26] = result_vector[19] + 1e-8;
+				hessian_ptr[27] = result_vector[22] + 1e-8;
+				hessian_ptr[28] = result_vector[24] + 1e-8;
+				hessian_ptr[29] = result_vector[25] + 1e-8;
+		
+				/// assign hessian row6
+				hessian_ptr[30] = result_vector[11] + 1e-8;
+				hessian_ptr[31] = result_vector[16] + 1e-8;
+				hessian_ptr[32] = result_vector[20] + 1e-8;
+				hessian_ptr[33] = result_vector[23] + 1e-8;
+				hessian_ptr[34] = result_vector[25] + 1e-8;
+				hessian_ptr[35] = result_vector[26] + 1e-8;
+				
+				/// Leverberg-Maqd method
+				hessian_ptr[0] += lamda_sparse * hessian_ptr[0] + wn;
+				hessian_ptr[7] += lamda_sparse * hessian_ptr[7] + wn;
+				hessian_ptr[14] += lamda_sparse * hessian_ptr[14] + wn;
+				hessian_ptr[21] += lamda_sparse * hessian_ptr[21] + wn;
+				hessian_ptr[28] += lamda_sparse * hessian_ptr[28] + wn;
+				hessian_ptr[35] += lamda_sparse * hessian_ptr[35] + wn;
+		
+				/// solve the system use cholesky inverse calculation
+				cv::solve(hessian, jacobin_vector, twist, cv::DECOMP_CHOLESKY);
+				
+				//std::cout<<"twist : "<< twist_ptr[1]<< std::endl<< twist_ptr[2]<< std::endl<< twist_ptr[3]<< std::endl<< twist_ptr[4]<< std::endl<< twist_ptr[5]<< std::endl<< twist_ptr[6]<< std::endl;
+				auto twist_lenth = (twist_ptr[3] * twist_ptr[3] + twist_ptr[4] * twist_ptr[4] + twist_ptr[5] * twist_ptr[5]);
+				// Map results to SE(3)
+				{
+					TooN::Vector<6> v = TooN::makeVector(twist_ptr[3], twist_ptr[4], twist_ptr[5], twist_ptr[0], twist_ptr[1], twist_ptr[2]); // first 3-elements is translation, then is rotation 
+					auto rotation = TooN::SE3<>::exp(v).get_rotation().get_matrix();
+					auto translation = TooN::SE3<>::exp(v).get_translation();
+			
+					update[0][0] = rotation[0][0];
+					update[0][1] = rotation[1][0];
+					update[0][2] = rotation[2][0];
+					update[0][3] = 0.0f;
+		
+					update[1][0] = rotation[0][1];
+					update[1][1] = rotation[1][1];
+					update[1][2] = rotation[2][1];
+					update[1][3] = 0.0f;
+			
+					update[2][0] = rotation[0][2];
+					update[2][1] = rotation[1][2];
+					update[2][2] = rotation[2][2];
+					update[2][3] = 0.0f;
+		
+					update[3][0] = translation[0];
+					update[3][1] = translation[1];
+					update[3][2] = translation[2];
+					update[3][3] = 1.0f;
+				
+					/// update the pose
+					//if (twist_lenth < 1e4){
+						object2_model_mat4 = update * object2_model_mat4;
+					//}
+				}
+			
+				// update the prev keypoints, then check residual for if need another loop
+			
+				// WRITE KERNEL FUNCTION!
+			
+				/*
+				// if needed, render object use current pose then mapped the color/depth info to CUDA memory.
+				glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+				draw_model_shader.use();
+				draw_model_shader.setMat4("model", object2_model_mat4);
+				Object_Model2.Draw();
+				draw_model_shader.unuse();
+			
+				{
+					/// Get rendered color data then mapping to GPU
+					cudaArray_t Arr_color;
+					cudaGraphicsMapResources(1, &cuda_object_color_resource, 0);
+					cudaGraphicsSubResourceGetMappedArray(&Arr_color, cuda_object_color_resource, 0, 0);
+					cudaMemcpy2DFromArray(cuda_data.device_memory_gl_cuda_interop_color_memory, CAMERA_IMAGE_WIDTH * 4, Arr_color, 0, 0, CAMERA_IMAGE_WIDTH * 4, CAMERA_IMAGE_HEIGHT, cudaMemcpyDeviceToDevice);
+					cudaGraphicsUnmapResources(1, &cuda_object_color_resource, 0);// Once completed, Dont forgot to Unmap opengl texture from gpu resources
+				
+					/// Get rendered depth data then mapping to GPU
+					cudaArray_t Arr_depth;
+					cudaGraphicsMapResources(1, &cuda_object_depth_resource, 0);
+					cudaGraphicsSubResourceGetMappedArray(&Arr_depth, cuda_object_depth_resource, 0, 0);
+					cudaMemcpy2DFromArray(cuda_data.device_memory_gl_depth_image, CAMERA_IMAGE_WIDTH * 4, Arr_depth, 0, 0, CAMERA_IMAGE_WIDTH * 4, CAMERA_IMAGE_HEIGHT, cudaMemcpyDeviceToDevice);
+					cudaGraphicsUnmapResources(1, &cuda_object_depth_resource, 0);// Once completed, Dont forgot to Unmap opengl texture from gpu resources
+				
+					launch_kernal_image_binary(visionwork_type_gpu_mask_memory, cuda_data.device_memory_gl_cuda_interop_color_memory, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT, 10);
+				}
+				*/
+			}
+		
+		}
+	
+		// PWP energy loop
+		/// Process Start ---------------------------------
+		/// TODO: Implementate gaussian pyramid processing architecture(3-level).
+		
+		flag_new_frame = true;
+		for (int k = 0; k!= i_pwp_num; k++){
+			// get lastest result	
+			if (flag_model2){
+				glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+				glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		
+				/// render object model
+				draw_model_shader.use();
+				draw_model_shader.setMat4("model", object2_model_mat4);
+				Object_Model2.Draw();
+				draw_model_shader.unuse();
+				
+				{
+					/// Get rendered color data then mapping to GPU
+					cudaArray_t Arr_color;
+					cudaGraphicsMapResources(1, &cuda_object_color_resource, 0);
+					cudaGraphicsSubResourceGetMappedArray(&Arr_color, cuda_object_color_resource, 0, 0);
+					cudaMemcpy2DFromArray(cuda_data.device_memory_gl_cuda_interop_color_memory, CAMERA_IMAGE_WIDTH * 4, Arr_color, 0, 0, CAMERA_IMAGE_WIDTH * 4, CAMERA_IMAGE_HEIGHT, cudaMemcpyDeviceToDevice);
+					cudaGraphicsUnmapResources(1, &cuda_object_color_resource, 0);// Once completed, Dont forgot to Unmap opengl texture from gpu resources
+				
+					/// Get rendered depth data then mapping to GPU
+					cudaArray_t Arr_depth;
+					cudaGraphicsMapResources(1, &cuda_object_depth_resource, 0);
+					cudaGraphicsSubResourceGetMappedArray(&Arr_depth, cuda_object_depth_resource, 0, 0);
+					cudaMemcpy2DFromArray(cuda_data.device_memory_gl_depth_image, CAMERA_IMAGE_WIDTH * 4, Arr_depth, 0, 0, CAMERA_IMAGE_WIDTH * 4, CAMERA_IMAGE_HEIGHT, cudaMemcpyDeviceToDevice);
+					cudaGraphicsUnmapResources(1, &cuda_object_depth_resource, 0);// Once completed, Dont forgot to Unmap opengl texture from gpu resources
+					
+					launch_kernal_image_binary(visionwork_type_gpu_mask_memory, cuda_data.device_memory_gl_cuda_interop_color_memory, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT, 10);
+				}
+					
+			}
+			
+			
+			if (flag_model2 && flag_model2_recognise_start){
+				
+				// binary the opengl color image use gpu
+				//launch_kernal_image_binary(cuda_data.device_memory_mask_binary_image, cuda_data.device_memory_gl_cuda_interop_color_memory, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT, 10);
+				
+				
+				//launch_kernal_image_contour(cuda_data.device_memory_mask_contour_image, cuda_data.device_memory_mask_binary_image, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT);
+				
+				// calculate histogram use gpu [only update when new frame come-in]
+				// TODO : optimize this kernel
+				// TODO : maybe use [1 channel] gray histogram instead of [3 channel] RGB histogram
+				if (flag_new_frame){
+					flag_new_frame = false;
+					launch_kernal_calculate_histogram(merge_alpha_f, merge_alpha_b, 
+													visionwork_type_gpu24rgb_memory, visionwork_type_gpu_mask_memory, 
+													cuda_data.device_memory_histogram_not_normalized_f_model2, cuda_data.device_memory_histogram_not_normalized_b_model2, 
+													cuda_data.device_memory_p_f_model2, cuda_data.device_memory_p_b_model2, 
+													cuda_data.device_memory_total_pixel_f_and_b, 
+													CAMERA_IMAGE_HEIGHT, CAMERA_IMAGE_WIDTH, flag_if_model2_histogram_initialized);
+					if (flag_if_model2_histogram_initialized == 0) flag_if_model2_histogram_initialized = 1;
+				}
+				
+				// calculate image distance-transfrom in gpu [cost 1.6 [ms]]
+				// TODO : Implement this in multi-thread in CPU.[cost > 5 [ms], give-up]
+				// TODO : Implementate gaussian pyramid processing architecture(3-level).
+				
+				/*
+				cuda_data.host_memory_roi[0] = 0;
+				cuda_data.host_memory_roi[1] = 0;
+				cuda_data.host_memory_roi[2] = CAMERA_IMAGE_WIDTH;
+				cuda_data.host_memory_roi[3] = CAMERA_IMAGE_HEIGHT;
+				cuda_data.host_memory_roi[4] = CAMERA_IMAGE_WIDTH;
+				cuda_data.host_memory_roi[5] = CAMERA_IMAGE_HEIGHT;
+				//launch_kernal_image_contour(cuda_data.device_memory_mask_contour_image, cuda_data.device_memory_mask_binary_image, 512, 512);
+				launch_kernal_processDT(cuda_data.device_memory_dt_result_image, 
+										cuda_data.device_memory_pos_x_dt_image, cuda_data.device_memory_pos_y_dt_image,
+										cuda_data.device_memory_mask_binary_image,  // grey img
+										cuda_data.device_memory_mask_binary_image,  // sign img
+										cuda_data.host_memory_roi,
+										cuda_data.tmp_device_memory_dt_image_step1, cuda_data.tmp_device_memory_pos_y_step1, cuda_data.tmp_device_memory_dt_z_image, cuda_data.tmp_device_memory_dt_v_image);
+				*/
+				
+				
+				
+				/**/
+				// calculate distance-tranform using ray-casting
+				launch_raycast_sdf_kernal(cuda_data.device_memory_dt_result_image, 
+										  cuda_data.device_memory_pos_x_dt_image, cuda_data.device_memory_pos_y_dt_image,
+										  visionwork_type_gpu_mask_memory, 
+										  visionwork_type_gpu_mask_memory, 
+										  512, 512);
+				
+				// Update Jacobian and Hessian 
+				// TODO : optimize this kernel
+				
+				/*
+				/// Get depth data then upload to GPU
+				//glReadPixels(0, 0, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT, GL_DEPTH_COMPONENT, GL_FLOAT,  img_depth_buffer.data);
+				*/
+				
+				//copy_to_device_memory(cuda_data.device_memory_gl_depth_image, cuda_data.host_memory_gl_depth_image, CAMERA_IMAGE_WIDTH * CAMERA_IMAGE_HEIGHT * sizeof(float));
+				launch_kernal_process_JACOBIN(cuda_data.device_memory_J0, cuda_data.device_memory_J1, cuda_data.device_memory_J2, cuda_data.device_memory_J3, cuda_data.device_memory_J4, cuda_data.device_memory_J5, 
+											cuda_data.device_memory_J_00, cuda_data.device_memory_J_01, cuda_data.device_memory_J_02, cuda_data.device_memory_J_03, cuda_data.device_memory_J_04, cuda_data.device_memory_J_05, 
+											cuda_data.device_memory_J_11, cuda_data.device_memory_J_12, cuda_data.device_memory_J_13, cuda_data.device_memory_J_14, cuda_data.device_memory_J_15, 
+											cuda_data.device_memory_J_22, cuda_data.device_memory_J_23, cuda_data.device_memory_J_24, cuda_data.device_memory_J_25, 
+											cuda_data.device_memory_J_33, cuda_data.device_memory_J_34, cuda_data.device_memory_J_35, 
+											cuda_data.device_memory_J_44, cuda_data.device_memory_J_45, 
+											cuda_data.device_memory_J_55, 
+											model2_curve_setting, 
+											cuda_data.device_memory_dt_result_image, cuda_data.device_memory_pos_x_dt_image, cuda_data.device_memory_pos_y_dt_image, 
+											cuda_data.device_memory_gl_depth_image, 
+											visionwork_type_gpu24rgb_memory, cuda_data.device_memory_instric_matrix_K, cuda_data.device_memory_K_matrix_inverse, 
+											cuda_data.device_memory_p_f_model2, cuda_data.device_memory_p_b_model2, 
+											zf, zn, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT);							
+				
+				
+				// Reduction result matrix for calculating Hessian 
+				launch_kernal_reduction_multi_array(cuda_data.device_memory_J0, cuda_data.device_memory_J1, cuda_data.device_memory_J2, cuda_data.device_memory_J3, cuda_data.device_memory_J4, cuda_data.device_memory_J5,
+													cuda_data.device_memory_J_00, cuda_data.device_memory_J_01, cuda_data.device_memory_J_02, cuda_data.device_memory_J_03, cuda_data.device_memory_J_04, cuda_data.device_memory_J_05,
+													cuda_data.device_memory_J_11, cuda_data.device_memory_J_12, cuda_data.device_memory_J_13, cuda_data.device_memory_J_14, cuda_data.device_memory_J_15, 
+													cuda_data.device_memory_J_22, cuda_data.device_memory_J_23, cuda_data.device_memory_J_24, cuda_data.device_memory_J_25, 
+													cuda_data.device_memory_J_33, cuda_data.device_memory_J_34, cuda_data.device_memory_J_35, 
+													cuda_data.device_memory_J_44, cuda_data.device_memory_J_45, 
+													cuda_data.device_memory_J_55,
+													cuda_data.device_memory_J0, cuda_data.device_memory_J1, cuda_data.device_memory_J2, cuda_data.device_memory_J3, cuda_data.device_memory_J4, cuda_data.device_memory_J5,
+													cuda_data.device_memory_J_00, cuda_data.device_memory_J_01, cuda_data.device_memory_J_02, cuda_data.device_memory_J_03, cuda_data.device_memory_J_04, cuda_data.device_memory_J_05,
+													cuda_data.device_memory_J_11, cuda_data.device_memory_J_12, cuda_data.device_memory_J_13, cuda_data.device_memory_J_14, cuda_data.device_memory_J_15, 
+													cuda_data.device_memory_J_22, cuda_data.device_memory_J_23, cuda_data.device_memory_J_24, cuda_data.device_memory_J_25, 
+													cuda_data.device_memory_J_33, cuda_data.device_memory_J_34, cuda_data.device_memory_J_35, 
+													cuda_data.device_memory_J_44, cuda_data.device_memory_J_45, 
+													cuda_data.device_memory_J_55, reduction_size);
+				launch_kernal_merge_result_matrix(cuda_data.device_memory_result_matrix, 
+												  cuda_data.device_memory_J0, cuda_data.device_memory_J1, cuda_data.device_memory_J2, cuda_data.device_memory_J3, cuda_data.device_memory_J4, cuda_data.device_memory_J5,
+												  cuda_data.device_memory_J_00, cuda_data.device_memory_J_01, cuda_data.device_memory_J_02, cuda_data.device_memory_J_03, cuda_data.device_memory_J_04, cuda_data.device_memory_J_05,
+												  cuda_data.device_memory_J_11, cuda_data.device_memory_J_12, cuda_data.device_memory_J_13, cuda_data.device_memory_J_14, cuda_data.device_memory_J_15, 
+												  cuda_data.device_memory_J_22, cuda_data.device_memory_J_23, cuda_data.device_memory_J_24, cuda_data.device_memory_J_25, 
+												  cuda_data.device_memory_J_33, cuda_data.device_memory_J_34, cuda_data.device_memory_J_35, 
+												  cuda_data.device_memory_J_44, cuda_data.device_memory_J_45, 
+												  cuda_data.device_memory_J_55);
+			
+			
+				// Solve the normal equation
+				/// copy jacobin vector and hessian matrix to host memory
+				copy_to_host_memory(&result_vector[0], cuda_data.device_memory_result_matrix, 27 * sizeof(float));
+			
+				/// assign jacobian
+				jacobin_vector_ptr[0] = result_vector[0];
+				jacobin_vector_ptr[1] = result_vector[1];
+				jacobin_vector_ptr[2] = result_vector[2]; 
+				jacobin_vector_ptr[3] = result_vector[3];
+				jacobin_vector_ptr[4] = result_vector[4];
+				jacobin_vector_ptr[5] = result_vector[5];
+		
+				/// assign hessian row1
+				hessian_ptr[0] = result_vector[6];
+				hessian_ptr[1] = result_vector[7];
+				hessian_ptr[2] = result_vector[8];
+				hessian_ptr[3] = result_vector[9];
+				hessian_ptr[4] = result_vector[10];
+				hessian_ptr[5] = result_vector[11];
+		
+				/// assign hessian row2
+				hessian_ptr[6] = result_vector[7];
+				hessian_ptr[7] = result_vector[12];
+				hessian_ptr[8] = result_vector[13];
+				hessian_ptr[9] = result_vector[14];
+				hessian_ptr[10] = result_vector[15];
+				hessian_ptr[11] = result_vector[16];
+		
+				/// assign hessian row3
+				hessian_ptr[12] = result_vector[8];
+				hessian_ptr[13] = result_vector[13];
+				hessian_ptr[14] = result_vector[17];
+				hessian_ptr[15] = result_vector[18];
+				hessian_ptr[16] = result_vector[19];
+				hessian_ptr[17] = result_vector[20];
+		
+				/// assign hessian row4
+				hessian_ptr[18] = result_vector[9];
+				hessian_ptr[19] = result_vector[14];
+				hessian_ptr[20] = result_vector[18];
+				hessian_ptr[21] = result_vector[21];
+				hessian_ptr[22] = result_vector[22];
+				hessian_ptr[23] = result_vector[23];
+		
+				/// assign hessian row5
+				hessian_ptr[24] = result_vector[10];
+				hessian_ptr[25] = result_vector[15];
+				hessian_ptr[26] = result_vector[19];
+				hessian_ptr[27] = result_vector[22];
+				hessian_ptr[28] = result_vector[24];
+				hessian_ptr[29] = result_vector[25];
+		
+				/// assign hessian row6
+				hessian_ptr[30] = result_vector[11];
+				hessian_ptr[31] = result_vector[16];
+				hessian_ptr[32] = result_vector[20];
+				hessian_ptr[33] = result_vector[23];
+				hessian_ptr[34] = result_vector[25];
+				hessian_ptr[35] = result_vector[26];
+				
+				/// Leverberg-Maqd method
+				hessian_ptr[0] += lamda * hessian_ptr[0] + wn;
+				hessian_ptr[7] += lamda * hessian_ptr[7] + wn;
+				hessian_ptr[14] += lamda * hessian_ptr[14] + wn;
+				hessian_ptr[21] += lamda * hessian_ptr[21] + wn;
+				hessian_ptr[28] += lamda * hessian_ptr[28] + wn;
+				hessian_ptr[35] += lamda * hessian_ptr[35] + wn;
+		
+				/// solve the system use cholesky inverse calculation
+				cv::solve(hessian, jacobin_vector, twist, cv::DECOMP_CHOLESKY);
+				
+				// Map results to SE(3)
+				TooN::Vector<6> v = TooN::makeVector(twist_ptr[3], twist_ptr[4], twist_ptr[5], twist_ptr[0], twist_ptr[1], twist_ptr[2]); // first 3-elements is translation, then is rotation 
+				auto rotation = TooN::SE3<>::exp(v).get_rotation().get_matrix();
+				auto translation = TooN::SE3<>::exp(v).get_translation();
+				
+				update[0][0] = rotation[0][0];
+				update[0][1] = rotation[1][0];
+				update[0][2] = rotation[2][0];
+				update[0][3] = 0.0f;
+		
+				update[1][0] = rotation[0][1];
+				update[1][1] = rotation[1][1];
+				update[1][2] = rotation[2][1];
+				update[1][3] = 0.0f;
+			
+				update[2][0] = rotation[0][2];
+				update[2][1] = rotation[1][2];
+				update[2][2] = rotation[2][2];
+				update[2][3] = 0.0f;
+		
+				update[3][0] = translation[0];
+				update[3][1] = translation[1];
+				update[3][2] = translation[2];
+				update[3][3] = 1.0f;
+				
+				/// update the pose
+				object2_model_mat4 = update * object2_model_mat4;
+			}
+		}
+		
+		// performance measure 
+		auto currentTime = glfwGetTime();
+		std::cout<<"time cost is : "<< 1000 * (currentTime-start_time) <<" [ms]"<<std::endl;
+		
+		// Draw results for visualization
+		
+		/////////////////////////////////////////
+		//////// World Scene Frame Buffer ///////
+		/////////////////////////////////////////
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo_world_scene);
+		
+		// modify view port
+		glViewport(0, 0, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT);
+		
+		// enable depth test
+		//glEnable(GL_DEPTH_TEST);
+		
+		// render mode
+		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+		
+		// ------
+		glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		
+		// update view matrix
+		visualize_camera_view_matrix = target_cam.GetViewMatrix();
+		
+		// render object model
+		if (flag_model2){
+			draw_model_shader.use();
+			draw_model_shader.setMat4("view", visualize_camera_view_matrix);
+			draw_model_shader.setMat4("model", object2_model_mat4);
+			Object_Model2.Draw();
+			draw_model_shader.unuse();
+		}
+		
+		/// render original axis
+		glLineWidth(10.5f);
+		
+		// render world axis
+		axis_shader.use();
+		auto r = glm::scale(glm::mat4(1.0f), glm::vec3(15.0f, 15.0f, 15.0f));
+		axis_shader.setMat4("model", r);
+		axis_shader.setMat4("view", visualize_camera_view_matrix);
+		original_axis.Draw();
+		
+		glLineWidth(12.0f);
+		// render object axis
+		r = glm::scale(object2_model_mat4, glm::vec3(200.0f, 200.0f, 200.0f));
+		axis_shader.setMat4("model", r);
+		original_axis.Draw();
+		axis_shader.unuse();
+		
+		
+		/////////////////////////////////////////
+		////////// Default Frame Buffer /////////
+		/////////////////////////////////////////
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		
+		// modify view port
+		glViewport(0, 0, width, height);
+		
+		// render
+		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+		
+		// ------
+		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		
+		// shader on
+		quad_shader.use();
+		quad_shader.setMat4("projection", glm::mat4(1.0f));
+		quad_shader.setMat4("view", glm::mat4(1.0f));
+		static glm::mat4 left_model_tran_mat4 = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -1.0f));
+		quad_shader.setMat4("model", left_model_tran_mat4);
+		
+		// update left screen texture use CUDA
+		launch_kernal_addweight(cuda_data.device_memory_gl_cuda_interop_color_memory, visionwork_type_gpu24rgb_memory, 0.3, 0.7, CAMERA_IMAGE_WIDTH, CAMERA_IMAGE_HEIGHT);
+		
+		// Map opengl texture to gpu resources, then copy result to opengl texture
+		{
+			cudaArray_t Arr_color;
+			cudaGraphicsMapResources(1, &cuda_overlay_scene_color_resource, 0);
+			cudaGraphicsSubResourceGetMappedArray(&Arr_color, cuda_overlay_scene_color_resource, 0, 0);
+			cudaMemcpy2DToArray(Arr_color, 0, 0, cuda_data.device_memory_gl_cuda_interop_color_memory, CAMERA_IMAGE_WIDTH * 4, CAMERA_IMAGE_WIDTH * 4, CAMERA_IMAGE_HEIGHT, cudaMemcpyDeviceToDevice);
+		}
+		
+		// Unmap opengl texture from gpu resources
+		cudaGraphicsUnmapResources(1, &cuda_overlay_scene_color_resource, 0);
+			
+		glBindTexture(GL_TEXTURE_2D, overlay_scene_color_tex.Get_ID());
+		left_quad.Draw();
+		
+		glBindTexture(GL_TEXTURE_2D, world_scene_color_texture);
+		right_quad.Draw();
+		
+		quad_shader.unuse();
+		
+		// sending result to matlab use Udp
+		/*
+		float result_send[12] = {0.0f};
+
+		result_send[0] = object2_model_mat4[0][0];
+		result_send[1] = object2_model_mat4[0][1];
+		result_send[2] = object2_model_mat4[0][2];
+			
+		result_send[3] = object2_model_mat4[1][0];
+		result_send[4] = object2_model_mat4[1][1];
+		result_send[5] = object2_model_mat4[1][2];
+			
+		result_send[6] = object2_model_mat4[2][0];
+		result_send[7] = object2_model_mat4[2][1];
+		result_send[8] = object2_model_mat4[2][2];
+			
+		result_send[9] = object2_model_mat4[3][0];
+		result_send[10] = object2_model_mat4[3][1];
+		result_send[11] = object2_model_mat4[3][2];
+		
+		Udp_Engine::Get_handle().Send_to(result_send, 12, "127.0.0.1", 9989);
+		*/
+		//recording img in gpu memory
+		/*
+		if (0){
+			static unsigned long offset_index = 0;
+			if (offset_index != 4718592000){// [4718592000] = 15s * 400 * 512 * 512 * 3
+				//memory_for_result_img = memory_for_result_img + offset_index * 512 * 512 * 4;
+				//copy_to_host_memory(&memory_for_result_img[offset_index], cuda_data.device_memory_gl_cuda_interop_color_memory, 512 * 512 * 4);
+				cudaMemcpy(&memory_for_result_img[offset_index], cuda_data.device_memory_camera_rgb_image, 512 * 512 * 3, cudaMemcpyDeviceToHost);
+			}else{
+				flag_recording_start = 0;
+				break;
+			}
+			offset_index = offset_index + 512 * 512 * 3;
+		}*/
+		
+		// -------------------------------------------------------------------------------
+		glfwSwapBuffers(window);  
+		glfwPollEvents();   
+	}
+	
+	std::cout<<" Break the main loop. "<<std::endl;
+	free_device_memory(gpu_memory_raw_image_ptr);
+
+	
+	
+	//for (int i = 0; i != 27; i++) cudaStreamDestroy(streams[i]);
+	/*
+	// post-processing for recording result
+	std::cout<<" make the result vedio... "<<std::endl;
+	
+	cv::Mat result_vedio_img(512, 512, CV_8UC4);
+	auto ptr_result_vedio_img = result_vedio_img.ptr<unsigned char>(0);
+	
+	cv::Mat rgb_vedio_img(512, 512, CV_8UC3);
+	auto ptr_rgb_vedio_img = rgb_vedio_img.ptr<unsigned char>(0);
+	
+	// Define the codec and create VideoWriter object.The output is stored in 'outcpp.avi' file. 
+	cv::VideoWriter video("outcpp.avi", CV_FOURCC('D', 'I', 'B', ' '), 30, cv::Size(512,512)); 
+	
+	for (int img_num = 0; img_num != 10 * (400); img_num++){
+		// copy 1 frame to cv::Mat
+		for (unsigned long i =0; i != 512 * 512 * 3; i++){
+			unsigned long idx = img_num * 512 * 512 * 3 + i;
+			ptr_result_vedio_img[i] = memory_for_result_img[idx];
+		}
+		
+		for (unsigned int ii = 0; ii != 512 * 512; ii++){
+			ptr_rgb_vedio_img[ii * 3] = ptr_result_vedio_img[ii * 3];
+			ptr_rgb_vedio_img[ii * 3 + 1] = ptr_result_vedio_img[ii * 3 + 1];
+			ptr_rgb_vedio_img[ii * 3 + 2] = ptr_result_vedio_img[ii * 3 + 2];
+		}
+		
+		//cv::cvtColor(rgb_vedio_img, rgb_vedio_img, CV_RGB2BGR);
+		
+		// Write the frame into the file 'outcpp.avi'
+		//video.write(rgb_vedio_img);
+		video << rgb_vedio_img;
+		
+		// Display the resulting frame    
+		cv::imshow( "Result video img", rgb_vedio_img );
+  
+		// Press  ESC on keyboard to  exit
+		char c = (char)cv::waitKey(30);
+		if( c == 27 ) break;
+	}
+	
+	video.release();
+	*/
+	
+	delete[] result_vector;
+	delete[] device_memory_instric_matrix_K;
+	delete[] device_memory_K_matrix_inverse;
+	
+	delete num_of_keypoints;
+	delete[] curr_keypoints_array;
+	delete[] prev_keypoints_array;
+	
+	releaseImageU8(&img_nvx_mask_gpu_memory);
+	cudaFree(num_items_dev_ptr_);
+	
+	free_device_memory(sparse_J0);
+	free_device_memory(sparse_J1);
+	free_device_memory(sparse_J2);
+	free_device_memory(sparse_J3);
+	free_device_memory(sparse_J4);
+	free_device_memory(sparse_J5);
+	
+	free_device_memory(sparse_J00);
+	free_device_memory(sparse_J01);
+	free_device_memory(sparse_J02);
+	free_device_memory(sparse_J03);
+	free_device_memory(sparse_J04);
+	free_device_memory(sparse_J05);
+	
+	free_device_memory(sparse_J11);
+	free_device_memory(sparse_J12);
+	free_device_memory(sparse_J13);
+	free_device_memory(sparse_J14);
+	free_device_memory(sparse_J15);
+	
+	free_device_memory(sparse_J22);
+	free_device_memory(sparse_J23);
+	free_device_memory(sparse_J24);
+	free_device_memory(sparse_J25);
+	
+	free_device_memory(sparse_J33);
+	free_device_memory(sparse_J34);
+	free_device_memory(sparse_J35);
+	
+	free_device_memory(sparse_J44);
+	free_device_memory(sparse_J45);
+	
+	free_device_memory(sparse_J55);
+	
+	free_device_memory(sparse_residual);
+	
+	//
+    // Release NVXCU objects
+    //
+
+    for (nvxcu_tmp_buf_t * buf : { &cu_gauss_pyr_buf_, &cu_keypoints_buf_ }){
+		if (buf->dev_ptr != nullptr) {
+			cudaFree(buf->dev_ptr);
+            buf->dev_ptr = nullptr;
+        }
+
+        if (buf->host_ptr != nullptr) {
+        cudaFreeHost(buf->host_ptr);
+        buf->host_ptr = nullptr;
+        }
+    }
+
+    for (nvxcu_plain_array_t * array : { &cu_prevPts_, &cu_prevPts_, &cu_kp_curr_list_ })
+    {
+		releaseArray(array);
+    }
+
+    for (nvxcu_pitch_linear_pyramid_t * pyramid : { &cu_prevPyr_, &cu_currPyr_ })
+    {
+		releasePyramid(pyramid);
+    }
+
+    //
+    // Release the CUDA stream
+    //
+
+    cudaStreamDestroy(cu_exec_stream_target.stream);
+    cu_exec_stream_target.stream = NULL;
+	
+	// Stop the camera
+    printf("Stopping acquisition...\n");
+	xiStopAcquisition(xiH);
+	xiCloseDevice(xiH);
+	
+	
+	/*cv::imwrite("save_img.jpg", img_mask_buffer);
+	std::ofstream myfile;
+	myfile.open ("dtfsfssfffssssssssssssss_result.txt");
+	myfile << "cpu image depth" << std::endl;
+	myfile << img_depth_buffer<< std::endl;
+	myfile << "gpu image depth" << std::endl;
+	myfile << test_gpu_depth_image<< std::endl;
+	myfile.close();*/
+}
+  
+void pwp3d::Destory_all(){
+	cuda_data.Free();
+	cudaGraphicsUnregisterResource(cuda_object_color_resource);
+	cudaGraphicsUnregisterResource(cuda_object_depth_resource);
+	cudaGraphicsUnregisterResource(cuda_overlay_scene_color_resource);
+}
+
+void pwp3d::framebuffer_size_callback_impl(GLFWwindow* window, int width, int height){
+	this -> width = width;
+	this -> height = height;
+	
+	glViewport(0, 0, width, height);
+	
+	/* calculate aproperate quad coordinates */
+	auto tan_image = ((float)CAMERA_IMAGE_HEIGHT)/((float)CAMERA_IMAGE_WIDTH);
+	auto tan_window = ((float)height)/(((float)width)/2.0f);
+	
+	auto h_scale = 1.0f;
+	auto w_scale = 1.0f;
+	
+	if(tan_image >= tan_window){
+		auto useful_image_width = (float)height / tan_image;
+		w_scale = useful_image_width / (((float)width)/2.0f);
+	}else{
+		auto useful_image_height = (float)width / 2.0 * tan_image;
+		h_scale = useful_image_height / ((float)height);
+	}
+	
+	/* left screen vertices, index */
+	const std::vector<float> left_eye_quad_vertices = {-1.0f * w_scale, -1.0f * h_scale, -0.0f, 0.0f, 1.0f, //left_bottom
+												-1.0f * w_scale, 1.0f * h_scale, 0.0f, 0.0f, 0.0f, // left_top
+												 0.0f * w_scale, -1.0f * h_scale, 0.0f, 1.0f, 1.0f, // right_bottom
+												 0.0f * w_scale, 1.0f * h_scale, 0.0f, 1.0f, 0.0f}; // right_top
+												 
+	const std::vector<unsigned int> left_eye_quad_index = { 0, 1, 2,
+															1, 3, 2 };
+															
+	/* right screen vertices, index */
+	const std::vector<float> right_eye_quad_vertices = {-0.0f * w_scale, -1.0f * h_scale, 0.0f, 0.0f, 1.0f, //left_bottom
+												-0.0f * w_scale, 1.0f * h_scale, 0.0f, 0.0f, 0.0f, // left_top
+												 1.0f * w_scale, -1.0f * h_scale, 0.0f, 1.0f, 1.0f, // right_bottom
+												 1.0f * w_scale, 1.0f * h_scale, 0.0f, 1.0f, 0.0f}; // right_top
+												 
+	const std::vector<unsigned int> right_eye_quad_index = { 0, 1, 2,
+															1, 3, 2 };
+																											
+	
+	left_quad.Init(left_eye_quad_vertices, left_eye_quad_index);
+	right_quad.Init(right_eye_quad_vertices, right_eye_quad_index);
+}
+
+void pwp3d::processInput_impl(GLFWwindow* window){
+	if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+        glfwSetWindowShouldClose(window, true);
+        
+    if (glfwGetKey(window, GLFW_KEY_F1) == GLFW_PRESS){
+		// check if FULLSCREEN MODE
+		if (glfwGetWindowMonitor( window ) == nullptr){					
+			// backup windwo position and window size
+			glfwGetWindowPos( window, &pre_window_pos[0], &pre_window_pos[1] );
+			glfwGetWindowSize( window, &pre_window_size[0], &pre_window_size[1] );
+        
+			// get reolution of monitor
+			const GLFWvidmode * mode = glfwGetVideoMode(glfwGetPrimaryMonitor());
+        
+			// swithc to full screen
+			glfwSetWindowMonitor( window, glfwGetPrimaryMonitor(), 0, 0, mode->width, mode->height, 0 );
+		}
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_F2) == GLFW_PRESS){
+		glfwSetWindowMonitor( window, nullptr,  pre_window_pos[0], pre_window_pos[1], pre_window_size[0], pre_window_size[1], 0 );
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS){
+		
+		if (flag_model2){
+			flag_model2 = 0;
+			flag_model2_recognise_start = 0;
+			object2_model_mat4 = glm::mat4(1.0f);
+			object2_model_mat4 = glm::translate(object2_model_mat4, glm::vec3(0.0, 0.0, 1000.0));; // driller
+			flag_if_model2_histogram_initialized = 0;
+		}
+		
+		//object1_model_mat4 = glm::translate(object1_model_mat4, glm::vec3(-0.0f, .0f, 500.0f)); 
+		//object1_model_mat4 = glm::rotate(object1_model_mat4, 3.1415926f, glm::vec3(0.0f, 0.0f, 1.0f));
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS){
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS){
+		if (flag_model2){
+			flag_model2 = 0;
+			flag_model2_recognise_start = 0;
+			object2_model_mat4 = glm::mat4(1.0f);
+			object2_model_mat4 = glm::translate(object2_model_mat4, glm::vec3(0.0, 0.0, 2.0));; // driller
+			object2_model_mat4 = glm::rotate(object2_model_mat4, 1.57f, glm::vec3(-1.0f, 0.0f, 0.0f)); // driller
+			object2_model_mat4 = glm::scale(object2_model_mat4, glm::vec3(0.001,0.001,0.001));
+			flag_if_model2_histogram_initialized = 0;
+		}
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS){
+		
+		// save img
+		static int num = 1;
+		
+		if (num % 10 == 0){
+		cv::Mat img_gray(512, 512, CV_8UC1);
+		auto img_gray_ptr = img_gray.ptr<unsigned char>(0);
+		
+		cv::Mat img_mask(512, 512, CV_8UC1);
+		auto img_mask_ptr = img_mask.ptr<unsigned char>(0);
+
+		copy_to_host_memory(img_gray_ptr, ptr_01, 512 * 512);
+		copy_to_host_memory(img_mask_ptr, ptr_00, 512 * 512);
+		
+		cv::imwrite("img_gray_" + std::to_string(num) + ".jpg", img_gray);
+		cv::imwrite("img_mask_" + std::to_string(num) + ".jpg", img_mask);
+		
+		}
+		
+		num++;
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_N) == GLFW_PRESS){
+		cv::Mat img_openGL_color_buffer(512, 512, CV_8UC4);
+		auto img_openGL_color_ptr = img_openGL_color_buffer.ptr<unsigned char>(0);
+		
+		cv::Mat img_openGL_depth_buffer(512, 512, CV_8UC4);
+		auto img_openGL_depth_ptr = img_openGL_depth_buffer.ptr<unsigned char>(0);
+		
+		unsigned char* p = (unsigned char*)cuda_data.device_memory_gl_depth_image;
+		copy_to_host_memory(img_openGL_color_ptr, cuda_data.device_memory_gl_cuda_interop_color_memory, 512 * 512 * 4);
+		copy_to_host_memory(img_openGL_depth_ptr, p, 512 * 512 * 4);
+		
+		cv::imwrite("img_openGL_color_buffer.jpg", img_openGL_color_buffer);
+		cv::imwrite("img_openGL_depth_buffer.jpg ", img_openGL_depth_buffer);
+	}
+	
+	
+	
+	if (glfwGetKey(window, GLFW_KEY_G) == GLFW_PRESS){
+		flag_only_sparse = true;
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_T) == GLFW_PRESS){
+		flag_only_sparse = false;
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS){
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_B) == GLFW_PRESS){
+		flag_model2 = 1;
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_O) == GLFW_PRESS){
+		flag_recording_start = 1;
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS){
+	}
+	
+	if (glfwGetKey(window, GLFW_KEY_P) == GLFW_PRESS){
+		
+		if (flag_model2){
+			flag_model2_recognise_start = 1;
+		}
+	}
+        //glfwSetWindowShouldClose(window, true);
+	//std::cout<<"test input call back success"<<std::endl;
+}
+
+void pwp3d::mouse_move_callback_impl(GLFWwindow* window, double x, double y){
+	static auto old_x = 0.0;
+	static auto old_y = 0.0;
+	static auto rY = 0.0;
+	static auto rX = 0.0;
+	
+	if (camera_first_move){
+		old_x = x;
+		old_y = y;
+		camera_first_move = 0;
+	}
+	
+	if ( camera_state == 1 ){
+		rY += (y - old_y)/5.0f;
+		rX += (old_x-x)/5.0f;
+		
+		target_cam.Rotate(rX,-rY, 0);
+	
+		old_x = x;
+		old_y = y;
+	}
+}
+
+void pwp3d::scroll_callback_impl(GLFWwindow* window, double dx, double dy){
+	static auto old_y = 0.0;
+	static auto dist = 0.0;
+	
+	dist += ( dy - old_y )/5.0f;
+	target_cam.Zoom(dist);
+	old_y = dy;
+}
+
+void pwp3d::mouse_botton_callback_impl(GLFWwindow* window, int which_button, int if_press, int not_used){
+	if ( which_button == GLFW_MOUSE_BUTTON_LEFT ){
+		if ( if_press == GLFW_PRESS ){
+			 camera_first_move = 1;
+			 camera_state = 1;
+		}
+		if ( if_press == GLFW_RELEASE ){
+			camera_first_move = 0;
+			camera_state = 0;
+		}
+	}
+}
+
+
+// ----------------------------------------------------------------------
+/*
+bool quit;
+std::thread xiema_callback;
+
+void startXiema() {
+    quit = false;
+    xiema_callback = std::thread(run);
+}
+
+void run() {
+
+    while (!quit) {
+        if (zed.grab() == SUCCESS) {
+            // Retrieve a colored RGBA point cloud in GPU memory and update GL viewing window
+            // width and height specify the total number of columns and rows for the point cloud dataset
+            // In this example, we retrieve and display a half size point cloud using width and height parameters
+            zed.retrieveMeasure(point_cloud, MEASURE_XYZRGBA, MEM_GPU, width, height);
+            viewer.updatePointCloud(point_cloud);
+
+        } else sl::sleep_ms(1);
+    }
+}
+
+void close() {
+    quit = true;
+
+    // Stop callback
+    zed_callback.join();
+
+    // Exit point cloud viewer
+    viewer.exit();
+
+    // Free buffer and close the ZED
+    point_cloud.free(MEM_GPU);
+    zed.close();
+}
+*/
+
+int main(int argc, char** argv){
+	
+	ros::init(argc, argv, "pwp3d_node");
+	ros::NodeHandle nh;
+	
+	glfw3_window *My_app = new pwp3d(nh);
+	
+	My_app -> SetInstance(My_app);
+	My_app -> CreateWindow(GL_WINDOW_WIDTH, GL_WINDOW_HEIGHT, "tracking application");
+	My_app -> Initilize();
+	My_app -> RunMainLoop();
+	
+	My_app -> Destory_all();
+	
+	delete My_app;	
+	return 0;
+}
+
