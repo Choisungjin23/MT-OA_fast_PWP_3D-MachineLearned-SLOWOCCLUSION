@@ -54,21 +54,23 @@ extern void copy_device_to_device_memory(unsigned char*& memory_device_to, unsig
 
 extern void copy_device_to_device_memory(unsigned char*& memory_device_to, float*& memory_device_from, size_t memory_size_);
 
-extern void copy_to_device_memory(unsigned char*& memory_device, unsigned char*& memory_host, size_t memory_size);
+extern void copy_to_device_memory(unsigned char* memory_device, const unsigned char* memory_host, size_t memory_size);
 
-extern void copy_to_device_memory(float*& memory_device, float*& memory_host, size_t memory_size);
+extern void copy_to_device_memory(float* memory_device, const float* memory_host, size_t memory_size);
 
-extern void copy_to_device_memory(int*& memory_device, int*& memory_host, size_t memory_size);
+extern void copy_to_device_memory(int* memory_device, const int* memory_host, size_t memory_size);
 
-extern void copy_to_host_memory(unsigned char*& memory_host, unsigned char*& memory_device, size_t memory_size);
+extern void copy_to_device_memory(unsigned int* memory_device, const unsigned int* memory_host, size_t memory_size);
 
-extern void copy_to_host_memory(char*& memory_host, char*& memory_device, size_t memory_size);
+extern void copy_to_host_memory(unsigned char* memory_host, const unsigned char* memory_device, size_t memory_size);
 
-extern void copy_to_host_memory(float* memory_host, float* memory_device, size_t memory_size);
+extern void copy_to_host_memory(char* memory_host, const char* memory_device, size_t memory_size);
 
-extern void copy_to_host_memory(int*& memory_host, int*& memory_device, size_t memory_size);
+extern void copy_to_host_memory(float* memory_host, const float* memory_device, size_t memory_size);
 
-extern void copy_to_host_memory(unsigned int*& memory_host, unsigned int*& memory_device, size_t memory_size);
+extern void copy_to_host_memory(int* memory_host, const int* memory_device, size_t memory_size);
+
+extern void copy_to_host_memory(unsigned int* memory_host, const unsigned int* memory_device, size_t memory_size);
 
 extern void free_device_memory(unsigned char*& device_memory);
 

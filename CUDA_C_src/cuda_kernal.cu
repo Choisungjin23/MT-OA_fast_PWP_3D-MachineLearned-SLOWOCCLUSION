@@ -99,24 +99,24 @@ __host__ void set_device_memory(int*& memory_device, int value, size_t memory_si
 	CUDA_CHECK(cudaMemset(memory_device, value, memory_size));
 }
 
-__host__ void copy_to_device_memory(unsigned char*& memory_device_, unsigned char*& memory_host_, size_t memory_size_)
+__host__ void copy_to_device_memory(unsigned char* memory_device_, const unsigned char* memory_host_, size_t memory_size_)
 {
 	CUDA_CHECK(cudaMemcpy(memory_device_, memory_host_, memory_size_, cudaMemcpyHostToDevice));
 	//CUDA_CHECK(cudaDeviceSynchronize());
 }
 
-__host__ void copy_to_device_memory(float*& memory_device_, float*& memory_host_, size_t memory_size_)
+__host__ void copy_to_device_memory(float* memory_device_, const float* memory_host_, size_t memory_size_)
 {
 	CUDA_CHECK(cudaMemcpy(memory_device_, memory_host_, memory_size_, cudaMemcpyHostToDevice));
 	//CUDA_CHECK(cudaDeviceSynchronize());
 }
 
-__host__ void copy_to_device_memory(int*& memory_device_, int*& memory_host_, size_t memory_size_)
+__host__ void copy_to_device_memory(int* memory_device_, const int* memory_host_, size_t memory_size_)
 {
 	CUDA_CHECK(cudaMemcpy(memory_device_, memory_host_, memory_size_, cudaMemcpyHostToDevice));
 	//CUDA_CHECK(cudaDeviceSynchronize());
 }
-__host__ void copy_to_device_memory(unsigned int*& memory_device_, unsigned int*& memory_host_, size_t memory_size_)
+__host__ void copy_to_device_memory(unsigned int* memory_device_, const unsigned int* memory_host_, size_t memory_size_)
 {
 	CUDA_CHECK(cudaMemcpy(memory_device_, memory_host_, memory_size_, cudaMemcpyHostToDevice));
 	//CUDA_CHECK(cudaDeviceSynchronize());
@@ -135,27 +135,27 @@ __host__ void copy_device_to_device_memory(unsigned char*& memory_device_to, flo
 }
 
 
-__host__ void copy_to_host_memory(unsigned char*& memory_host, unsigned char*& memory_device, size_t memory_size)
+__host__ void copy_to_host_memory(unsigned char* memory_host, const unsigned char* memory_device, size_t memory_size)
 {
 	CUDA_CHECK(cudaMemcpy(memory_host, memory_device, memory_size, cudaMemcpyDeviceToHost));
 }
 
-__host__ void copy_to_host_memory(char*& memory_host, char*& memory_device, size_t memory_size)
+__host__ void copy_to_host_memory(char* memory_host, const char* memory_device, size_t memory_size)
 {
 	CUDA_CHECK(cudaMemcpy(memory_host, memory_device, memory_size, cudaMemcpyDeviceToHost));
 }
 
-__host__ void copy_to_host_memory(float* memory_host, float* memory_device, size_t memory_size)
+__host__ void copy_to_host_memory(float* memory_host, const float* memory_device, size_t memory_size)
 {
 	CUDA_CHECK(cudaMemcpy(memory_host, memory_device, memory_size, cudaMemcpyDeviceToHost));
 }
 
-__host__ void copy_to_host_memory(int*& memory_host, int*& memory_device, size_t memory_size)
+__host__ void copy_to_host_memory(int* memory_host, const int* memory_device, size_t memory_size)
 {
 	CUDA_CHECK(cudaMemcpy(memory_host, memory_device, memory_size, cudaMemcpyDeviceToHost));
 }
 
-__host__ void copy_to_host_memory(unsigned int*& memory_host, unsigned int*& memory_device, size_t memory_size)
+__host__ void copy_to_host_memory(unsigned int* memory_host, const unsigned int* memory_device, size_t memory_size)
 {
 	CUDA_CHECK(cudaMemcpy(memory_host, memory_device, memory_size, cudaMemcpyDeviceToHost));
 }
@@ -559,20 +559,20 @@ __host__ void h_MaskImageGet(unsigned char* image_dst, float* image_src, int ima
 	dim3 block;
 		
 	if (level == 0){
-		grid.x = 32;
-		grid.y = 32;
-		block.x = 16;
-		block.y = 16;
+		grid.x = 32u;
+		grid.y = 32u;
+		block.x = 16u;
+		block.y = 16u;
 	}else if(level == 1){
-		grid.x = 16;
-		grid.y = 16;
-		block.x = 16;
-		block.y = 16;
+		grid.x = 16u;
+		grid.y = 16u;
+		block.x = 16u;
+		block.y = 16u;
 	}else{
-		grid.x = 8;
-		grid.y = 8;
-		block.x = 16;
-		block.y = 16;
+		grid.x = 8u;
+		grid.y = 8u;
+		block.x = 16u;
+		block.y = 16u;
 	}
 
 	g_MaskImageGet<<<grid, block >>>(image_dst, image_src, image_wdith, image_height, thresthold);
@@ -604,7 +604,6 @@ __host__ void h_RGBToGray(unsigned char* img_grayscale, unsigned char* img_rgb_2
     
 	dim3 grid;
 	dim3 block;
-	int samp_num;
 	
 	if(level==0){
 		grid.x = 32;
@@ -657,9 +656,9 @@ __global__ void g_ContourImageGet(char* device_memory_contour_image, unsigned ch
 
 	int all = __sad(tmp_x, 0, 0) +  __sad(tmp_y, 0, 0); //absolute number
 	if ((all>0)&&(device_memory_mask_image[idx])){
-		device_memory_contour_image[c3_idx]  = 0; // before device_memory_contour_image[idx]  = __sad(tmp_x, 0, 0) +  __sad(tmp_y, 0, 0);
+		reinterpret_cast<unsigned char*>(device_memory_contour_image)[c3_idx] = 0; // before device_memory_contour_image[idx]  = __sad(tmp_x, 0, 0) +  __sad(tmp_y, 0, 0);
 	}else{
-		device_memory_contour_image[c3_idx]  = 255;
+		reinterpret_cast<unsigned char*>(device_memory_contour_image)[c3_idx] = 255;
 	}
 }
 
@@ -689,7 +688,19 @@ __host__ void h_ContourImageGet(char* out_contour_image, unsigned char* in_image
 	size_t offset;
 	cudaChannelFormatDesc channelDesc = cudaCreateChannelDesc<unsigned char>();
 	int pitch = image_width;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
 	cudaBindTexture2D(&offset, texRef_uchar_image_in, in_image, channelDesc, image_width, image_height, pitch);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 	
 	g_ContourImageGet<<<grid, block>>>(out_contour_image, in_image, image_width, image_height);
 }
@@ -1334,11 +1345,7 @@ __global__ void g_JacobianCalculation(float* J_0, float* J_1, float* J_2, float*
 	bool is_occ = (occ_mask_1 != nullptr) && (occ_mask_1[idx] != 0);
 	
     
-	float J0_cam2 = 0, J1_cam2 = 0, J2_cam2 = 0, J3_cam2 = 0, J4_cam2 = 0, J5_cam2 = 0; 
-	float J0_t_cam2 = 0, J1_t_cam2 = 0, J2_t_cam2 = 0, J3_t_cam2 = 0, J4_t_cam2 = 0, J5_t_cam2 = 0; 
-   
-    
-    float J0_1 = 0, J1_1 = 0, J2_1 = 0, J3_1 = 0, J4_1 = 0, J5_1 = 0; 
+	float J0_1 = 0, J1_1 = 0, J2_1 = 0, J3_1 = 0, J4_1 = 0, J5_1 = 0; 
 	float J0_t_1 = 0, J1_t_1 = 0, J2_t_1 = 0, J3_t_1 = 0, J4_t_1 = 0, J5_t_1 = 0; 
     float F_1 = 0;
 	
@@ -1377,7 +1384,7 @@ __global__ void g_JacobianCalculation(float* J_0, float* J_1, float* J_2, float*
 		// define back-projection X_1,Y_1,Z_1
 		float Zn = Z_n;
 		float Zf = Z_f;
-		float X_1 = 0, Y_1 = 0, Z_1 = 0, Z2_1 = 0, D_1 = 0;
+		float X_1 = 0, Y_1 = 0, Z_1 = 0, Z2_1 = 0;
 		
 		// define contour histogram
 		int histogram_idx_1 = 0;
@@ -1393,9 +1400,6 @@ __global__ void g_JacobianCalculation(float* J_0, float* J_1, float* J_2, float*
 		//投影行列の成分
 		float fx=camera_matrix_k[0]; //投影行列のfx。
 		float fy=camera_matrix_k[4]; //投影行列のfy。
-		float cx=camera_matrix_k[2]; //投影行列のcx。
-		float cy=camera_matrix_k[5]; //投影行列のcy。
-
 		// 対象画素の画素値を求める。
 		r_1 = camera_rgb_image_1[idx * 3];
 		g_1 = camera_rgb_image_1[idx * 3 + 1];
@@ -2082,14 +2086,14 @@ __host__ void h_JacobianElementTogether(float *array_out0, float *array_out1, fl
 		５：背景のヒストグラム
 -------------------------------------------------------------------*/
 __global__ void success_posterior(unsigned char* camera_rgb_image, unsigned char* EvalImage, unsigned char* MaskImage, float* PosterFore, float* PosterBack){
-    unsigned int ix = blockIdx.x * blockDim.x + threadIdx.x;
-    unsigned int iy = blockIdx.y * blockDim.y + threadIdx.y;
-    unsigned int idx = iy * 512 + ix;
+	unsigned int ix = blockIdx.x * blockDim.x + threadIdx.x;
+	unsigned int iy = blockIdx.y * blockDim.y + threadIdx.y;
+	unsigned int idx = iy * 512 + ix;
+	(void)PosterBack;
     
-    if(0<MaskImage[idx]){
+	if(0<MaskImage[idx]){
 	    int histogram_idx_1 = 0;
-        int r_1 = 0, g_1 = 0, b_1 = 0;
-	    float posterior;
+	    int r_1 = 0, g_1 = 0, b_1 = 0;
 	    float r_index_1=0;
 	    float g_index_1=0;
 	    float b_index_1=0;
@@ -2106,15 +2110,11 @@ __global__ void success_posterior(unsigned char* camera_rgb_image, unsigned char
 	    histogram_idx_1 = (r_index_1 + (g_index_1 * 32)) * 32 + b_index_1; //color index number
 	
 	    float PosterForeVal=0.0f;
-	    float PosterBackVal=0.0f;
 	
 	    //前景、背景の事後確率を算出
 	    PosterForeVal=PosterFore[histogram_idx_1];
-	    PosterBackVal=PosterBack[histogram_idx_1];
 	
 	    //背景＜前景ならば、前景にカウントする。
-        float eps=0.0f;
-
 		if(0.10f<=PosterForeVal) EvalImage[idx]=1;
 	    else EvalImage[idx]=0;
 		/*
@@ -2151,4 +2151,3 @@ __host__ void launch_hsv_diff_square(float* hsv_diff_square, unsigned int* hsv_v
 	dim3 block(16,16);
 	hsv_diff_square_func<<<grid, block>>>(hsv_diff_square, hsv_value, mask_image, hsv_avg, region_count, width, height);
 }
-
