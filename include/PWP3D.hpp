@@ -260,8 +260,10 @@ private:
 	void DisplayImage();
 	// occlusion edge detect function visualization
 	static void CannyDetectOcclusion(const cv::Mat& mask_render_cpu, const cv::Mat& real_edge_cpu);
-	void ColorConsistencyRefCPU(const cv::Mat& rgb_cpu,const cv::Mat& mask_cpu,const std::vector<float>& hist_ref,int bin_per_ch,float thresh_pf,cv::Mat& vis_out);
-	bool OcclusionEdgeSegmentation(const cv::Mat& mask_render_cpu,
+	
+    void ColorConsistencyRefCPU(const cv::Mat& rgb_cpu,const cv::Mat& mask_cpu,const std::vector<float>& hist_ref,int bin_per_ch,float thresh_pf,cv::Mat& vis_out);
+	void ColorConsistencyRefGPU(const cv::Mat& rgb_cpu,const cv::Mat& mask_cpu,const std::vector<float>& hist_ref,int bin_per_ch,float thresh_pf,cv::Mat& vis_out);
+    bool OcclusionEdgeSegmentation(const cv::Mat& mask_render_cpu,
 	const cv::Mat& edge_cpu,cv::Mat& occ_region_mask,cv::Mat& debug_vis,EdgeFeatureSample* out_feat = nullptr);
 	bool OcclCandidateEdge(const cv::Mat& rgb_cpu,const cv::Mat& mask_render_cpu,const cv::Mat& edge_cpu,const std::vector<float>& fg_hist_ref,int bins_per_ch,float color_thresh_pf,const LRModel& lr_model,float lr_threshold,cv::Mat& occ_region_mask_out,cv::Mat& debug_vis_out,float* out_best_p = nullptr);
     
@@ -301,6 +303,17 @@ private:
 	//#define DEBUG_OCCL_EDGE_VIEW
 	std::vector<float> fg_hist_ref_level1;
     bool has_fg_hist_ref_level1 = false;
+    	unsigned char* d_color_consistency_rgb = nullptr;
+	unsigned char* d_color_consistency_mask = nullptr;
+	unsigned char* d_color_consistency_vis = nullptr;
+	float* d_color_consistency_hist = nullptr;
+	size_t color_consistency_rgb_bytes = 0;
+	size_t color_consistency_mask_bytes = 0;
+	size_t color_consistency_vis_bytes = 0;
+	size_t color_consistency_hist_bytes = 0;
+	int color_consistency_width = 0;
+	int color_consistency_height = 0;
+	int color_consistency_bins_per_ch = 0;
 
 	//dataset for machine learning
 
@@ -877,6 +890,80 @@ inline void pwp3d::ColorConsistencyRefCPU(
     }
 }
 
+inline void pwp3d::ColorConsistencyRefGPU(
+    const cv::Mat& rgb_cpu, //cpu color image
+    const cv::Mat& mask_cpu, //cpu mask image
+    const std::vector<float>& hist_ref,//forground color hitogram first taken for comparison
+    int bin_per_ch,      //채널당 bin 수
+    float thresh_pf, //forward probability threshold (이 값보다 작으면 이상 색으로 간주)
+    cv::Mat& vis_out)//output visualization image
+{
+    CV_Assert(rgb_cpu.type()  == CV_8UC3);
+    CV_Assert(mask_cpu.type() == CV_8UC1);
+    CV_Assert(rgb_cpu.size()  == mask_cpu.size());
+
+    const int H = rgb_cpu.rows;
+    const int W = rgb_cpu.cols;
+    vis_out = cv::Mat(H, W, CV_8UC3);
+
+    if (hist_ref.empty()) {
+        vis_out.setTo(cv::Scalar(128, 128, 128));
+        return;
+    }
+
+    const size_t rgb_bytes = static_cast<size_t>(H) * W * 3;
+    const size_t mask_bytes = static_cast<size_t>(H) * W;
+    const size_t vis_bytes = rgb_bytes;
+    const size_t hist_bytes = hist_ref.size() * sizeof(float);
+
+    if (d_color_consistency_rgb == nullptr || rgb_bytes > color_consistency_rgb_bytes) {
+        if (d_color_consistency_rgb) free_device_memory(d_color_consistency_rgb);
+        init_device_memory(d_color_consistency_rgb, rgb_bytes);
+        color_consistency_rgb_bytes = rgb_bytes;
+    }
+    if (d_color_consistency_mask == nullptr || mask_bytes > color_consistency_mask_bytes) {
+        if (d_color_consistency_mask) free_device_memory(d_color_consistency_mask);
+        init_device_memory(d_color_consistency_mask, mask_bytes);
+        color_consistency_mask_bytes = mask_bytes;
+    }
+    if (d_color_consistency_vis == nullptr || vis_bytes > color_consistency_vis_bytes) {
+        if (d_color_consistency_vis) free_device_memory(d_color_consistency_vis);
+        init_device_memory(d_color_consistency_vis, vis_bytes);
+        color_consistency_vis_bytes = vis_bytes;
+    }
+    if (d_color_consistency_hist == nullptr || hist_bytes > color_consistency_hist_bytes ||
+        bin_per_ch != color_consistency_bins_per_ch) {
+        if (d_color_consistency_hist) free_device_memory(d_color_consistency_hist);
+        init_device_memory(d_color_consistency_hist, hist_bytes);
+        color_consistency_hist_bytes = hist_bytes;
+        color_consistency_bins_per_ch = bin_per_ch;
+    }
+
+    copy_to_device_memory(d_color_consistency_rgb,
+                          reinterpret_cast<unsigned char*>(const_cast<uchar*>(rgb_cpu.data)),
+                          rgb_bytes);
+    copy_to_device_memory(d_color_consistency_mask,
+                          reinterpret_cast<unsigned char*>(const_cast<uchar*>(mask_cpu.data)),
+                          mask_bytes);
+    copy_to_device_memory(d_color_consistency_hist,
+                          const_cast<float*>(hist_ref.data()),
+                          hist_bytes);
+
+    h_ColorConsistencyRef(d_color_consistency_vis,
+                          d_color_consistency_rgb,
+                          d_color_consistency_mask,
+                          d_color_consistency_hist,
+                          bin_per_ch,
+                          thresh_pf,
+                          W,
+                          H,
+                          static_cast<int>(hist_ref.size()));
+
+    copy_to_host_memory(reinterpret_cast<unsigned char*>(vis_out.data),
+                        d_color_consistency_vis,
+                        vis_bytes);
+}
+
 bool pwp3d::OcclusionEdgeSegmentation(
     const cv::Mat& mask_render_cpu,
     const cv::Mat& edge_cpu,
@@ -1258,7 +1345,7 @@ bool pwp3d::OcclCandidateEdge(
     // 3) color consistency map (red=bad)
     cv::Mat vis_color;
     if (!fg_hist_ref.empty()) {
-        ColorConsistencyRefCPU(rgb_cpu, mask_render_cpu, fg_hist_ref,
+        ColorConsistencyRefGPU(rgb_cpu, mask_render_cpu, fg_hist_ref,
                                bins_per_ch, color_thresh_pf, vis_color);
     } else {
         vis_color = cv::Mat(H,W,CV_8UC3, cv::Scalar(128,128,128));
@@ -1579,7 +1666,7 @@ void pwp3d::TrackingProcess(Model& model, int level_num)
             float color_thresh_pf = 0.0015f; // 조정 가능
             cv::Mat vis_color; // BGR image: white = object-like, red = color-different
             if (has_fg_hist_ref_level1) {
-                ColorConsistencyRefCPU(frame_cpu,                // 실제 RGB (CV_8UC3)
+                ColorConsistencyRefGPU(frame_cpu,                // 실제 RGB (CV_8UC3)
                                        mask_render_cpu,          // mask (CV_8UC1)
                                        fg_hist_ref_level1,       // ref histogram (host vector)
                                        bins_per_ch,
@@ -1832,7 +1919,7 @@ if (!has_fg_hist_ref_level1 && maxNow > 1e-6) {
             cv::Mat vis_color;
             float thresh_pf = 0.0015f;   // "얼마나 전경답게 보일지" 기준 (조정 가능)
 
-            ColorConsistencyRefCPU(
+            ColorConsistencyRefGPU(
                 rgb_cpu,
                 mask_cpu,
                 fg_hist_ref_level1,   // last_good histogram
@@ -2108,6 +2195,24 @@ void pwp3d::Destory_all(){
 
 	free_device_memory(d_jacobian_hessian);
 	delete[] h_jacobian_hessian;
+
+
+	if (d_color_consistency_rgb) {
+		free_device_memory(d_color_consistency_rgb);
+		d_color_consistency_rgb = nullptr;
+	}
+	if (d_color_consistency_mask) {
+		free_device_memory(d_color_consistency_mask);
+		d_color_consistency_mask = nullptr;
+	}
+	if (d_color_consistency_vis) {
+		free_device_memory(d_color_consistency_vis);
+		d_color_consistency_vis = nullptr;
+	}
+	if (d_color_consistency_hist) {
+		free_device_memory(d_color_consistency_hist);
+		d_color_consistency_hist = nullptr;
+	}
 
 	#ifdef OCCL_DATASET_MODE
     	if (occl_csv_.is_open()) {

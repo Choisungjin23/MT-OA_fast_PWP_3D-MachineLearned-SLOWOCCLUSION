@@ -168,4 +168,7 @@ extern void launch_kernal_image_binary_single_channel(unsigned char* image_dst, 
 
 extern void launch_hsv_diff_square(float* hsv_diff_square, unsigned int* hsv_value, unsigned char* mask_image, int hsv_avg, int region_count, int width, int height);
 
+// color consistency check
+extern void h_ColorConsistencyRef(unsigned char* vis_out, unsigned char* rgb_image, unsigned char* mask_image, float* hist_ref, int bin_per_ch, float thresh_pf, int width, int height, int hist_size);
+
 #endif

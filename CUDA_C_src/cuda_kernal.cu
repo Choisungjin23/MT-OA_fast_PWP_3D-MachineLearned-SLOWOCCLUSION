@@ -225,7 +225,96 @@ __host__ void launch_kernal_copy_into_visionwork_rgb_plane(unsigned char* img_rg
 	
 	copy_into_visionwork_rgb_plane_memory<<<grid, block>>>(img_rgb_24, img_8u_r, img_8u_g, img_8u_b);
 }
+__global__ void color_consistency_ref_kernel(
+    unsigned char* vis_out,
+    const unsigned char* rgb_image,
+    const unsigned char* mask_image,
+    const float* hist_ref,
+    int bin_per_ch,
+    float thresh_pf,
+    int width,
+    int height,
+    int hist_size
+){
+    unsigned int ix = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int iy = blockIdx.y * blockDim.y + threadIdx.y;
+    if (ix >= (unsigned int)width || iy >= (unsigned int)height) return;
 
+    unsigned int idx = iy * width + ix;
+    unsigned int out_idx = idx * 3;
+
+    if (mask_image[idx] == 0) {
+        vis_out[out_idx]     = 128;
+        vis_out[out_idx + 1] = 128;
+        vis_out[out_idx + 2] = 128;
+        return;
+    }
+
+    const int tmp = 256 / bin_per_ch;
+    int r = rgb_image[out_idx];
+    int g = rgb_image[out_idx + 1];
+    int b = rgb_image[out_idx + 2];
+
+    int r_ = r / tmp;
+    int g_ = g / tmp;
+    int b_ = b / tmp;
+
+    if ((unsigned)r_ >= (unsigned)bin_per_ch ||
+        (unsigned)g_ >= (unsigned)bin_per_ch ||
+        (unsigned)b_ >= (unsigned)bin_per_ch) {
+        vis_out[out_idx]     = 0;
+        vis_out[out_idx + 1] = 0;
+        vis_out[out_idx + 2] = 255;
+        return;
+    }
+
+    int hist_idx = (r_ + g_ * bin_per_ch) * bin_per_ch + b_;
+    if ((unsigned)hist_idx >= (unsigned)hist_size) {
+        vis_out[out_idx]     = 0;
+        vis_out[out_idx + 1] = 0;
+        vis_out[out_idx + 2] = 255;
+        return;
+    }
+
+    float pf_ref = hist_ref[hist_idx];
+    if (pf_ref >= thresh_pf) {
+        vis_out[out_idx]     = 255;
+        vis_out[out_idx + 1] = 255;
+        vis_out[out_idx + 2] = 255;
+    } else {
+        vis_out[out_idx]     = 0;
+        vis_out[out_idx + 1] = 0;
+        vis_out[out_idx + 2] = 255;
+    }
+}
+
+__host__ void h_ColorConsistencyRef(
+    unsigned char* vis_out,
+    unsigned char* rgb_image,
+    unsigned char* mask_image,
+    float* hist_ref,
+    int bin_per_ch,
+    float thresh_pf,
+    int width,
+    int height,
+    int hist_size
+){
+    dim3 block(16, 16);
+    dim3 grid((width + block.x - 1) / block.x,
+              (height + block.y - 1) / block.y);
+
+    color_consistency_ref_kernel<<<grid, block>>>(
+        vis_out,
+        rgb_image,
+        mask_image,
+        hist_ref,
+        bin_per_ch,
+        thresh_pf,
+        width,
+        height,
+        hist_size
+    );
+}
 
 
 /*-------------------------------------------------------------------------------------
