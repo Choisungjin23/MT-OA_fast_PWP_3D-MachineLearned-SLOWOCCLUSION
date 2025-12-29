@@ -96,6 +96,13 @@ extern void launch_kernal_copy_into_visionwork_rgb_plane(unsigned char* img_rgb_
 extern void h_RGBToGray(unsigned char* img_grayscale, unsigned char* img_rgb_24, int roi_width, int roi_height, int level);
 
 extern void h_DownSampling(unsigned char* img_dst, unsigned char* img_src, int res_width, int res_height, int width, int height, int level);
+
+// morph gradient + edge band + abs
+extern void h_MorphGradient7x7(unsigned char* band, unsigned char* mask, int width, int height);
+
+extern void h_EdgeBand(unsigned char* edge_band, unsigned char* edge, unsigned char* band, int width, int height);
+
+extern void h_AbsFloat(float* image, int width, int height);
 /* ------------------------ */
 /* Camera Color Conversion Module */
 

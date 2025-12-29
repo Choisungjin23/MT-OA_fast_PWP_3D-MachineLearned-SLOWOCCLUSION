@@ -263,6 +263,7 @@ private:
 	
     void ColorConsistencyRefCPU(const cv::Mat& rgb_cpu,const cv::Mat& mask_cpu,const std::vector<float>& hist_ref,int bin_per_ch,float thresh_pf,cv::Mat& vis_out);
 	void ColorConsistencyRefGPU(const cv::Mat& rgb_cpu,const cv::Mat& mask_cpu,const std::vector<float>& hist_ref,int bin_per_ch,float thresh_pf,cv::Mat& vis_out);
+	void DistanceTransformBandGPU(const cv::Mat& mask_render_cpu,const cv::Mat& edge_cpu,cv::Mat& dist_map_out);
     bool OcclusionEdgeSegmentation(const cv::Mat& mask_render_cpu,
 	const cv::Mat& edge_cpu,cv::Mat& occ_region_mask,cv::Mat& debug_vis,EdgeFeatureSample* out_feat = nullptr);
 	bool OcclCandidateEdge(const cv::Mat& rgb_cpu,const cv::Mat& mask_render_cpu,const cv::Mat& edge_cpu,const std::vector<float>& fg_hist_ref,int bins_per_ch,float color_thresh_pf,const LRModel& lr_model,float lr_threshold,cv::Mat& occ_region_mask_out,cv::Mat& debug_vis_out,float* out_best_p = nullptr);
@@ -314,6 +315,20 @@ private:
 	int color_consistency_width = 0;
 	int color_consistency_height = 0;
 	int color_consistency_bins_per_ch = 0;
+	unsigned char* d_dt_mask = nullptr;
+	unsigned char* d_dt_edge = nullptr;
+	unsigned char* d_dt_band = nullptr;
+	unsigned char* d_dt_edge_band = nullptr;
+	float* d_dt_map = nullptr;
+	int* d_dt_pos_x = nullptr;
+	int* d_dt_pos_y = nullptr;
+	float* d_dt_step1 = nullptr;
+	int* d_dt_pos_y_step1 = nullptr;
+	float* d_dt_z = nullptr;
+	int* d_dt_v = nullptr;
+	size_t dt_u8_bytes = 0;
+	size_t dt_f32_bytes = 0;
+	size_t dt_i32_bytes = 0;
 
 	//dataset for machine learning
 
@@ -964,6 +979,93 @@ inline void pwp3d::ColorConsistencyRefGPU(
                         vis_bytes);
 }
 
+inline void pwp3d::DistanceTransformBandGPU(
+    const cv::Mat& mask_render_cpu,
+    const cv::Mat& edge_cpu,
+    cv::Mat& dist_map_out)
+{
+    CV_Assert(mask_render_cpu.type() == CV_8UC1);
+    CV_Assert(edge_cpu.type() == CV_8UC1);
+    CV_Assert(mask_render_cpu.size() == edge_cpu.size());
+
+    const int H = mask_render_cpu.rows;
+    const int W = mask_render_cpu.cols;
+    const size_t u8_bytes = static_cast<size_t>(H) * W;
+    const size_t f32_bytes = u8_bytes * sizeof(float);
+    const size_t i32_bytes = u8_bytes * sizeof(int);
+
+    const bool need_u8 = (d_dt_mask == nullptr || d_dt_edge == nullptr ||
+                          d_dt_band == nullptr || d_dt_edge_band == nullptr ||
+                          u8_bytes > dt_u8_bytes);
+    if (need_u8) {
+        if (d_dt_mask) free_device_memory(d_dt_mask);
+        if (d_dt_edge) free_device_memory(d_dt_edge);
+        if (d_dt_band) free_device_memory(d_dt_band);
+        if (d_dt_edge_band) free_device_memory(d_dt_edge_band);
+        init_device_memory(d_dt_mask, u8_bytes);
+        init_device_memory(d_dt_edge, u8_bytes);
+        init_device_memory(d_dt_band, u8_bytes);
+        init_device_memory(d_dt_edge_band, u8_bytes);
+        dt_u8_bytes = u8_bytes;
+    }
+
+    const bool need_f32 = (d_dt_map == nullptr || d_dt_step1 == nullptr ||
+                           d_dt_z == nullptr || f32_bytes > dt_f32_bytes);
+    if (need_f32) {
+        if (d_dt_map) free_device_memory(d_dt_map);
+        if (d_dt_step1) free_device_memory(d_dt_step1);
+        if (d_dt_z) free_device_memory(d_dt_z);
+        init_device_memory(d_dt_map, f32_bytes);
+        init_device_memory(d_dt_step1, f32_bytes);
+        init_device_memory(d_dt_z, f32_bytes);
+        dt_f32_bytes = f32_bytes;
+    }
+
+    const bool need_i32 = (d_dt_pos_x == nullptr || d_dt_pos_y == nullptr ||
+                           d_dt_pos_y_step1 == nullptr || d_dt_v == nullptr ||
+                           i32_bytes > dt_i32_bytes);
+    if (need_i32) {
+        if (d_dt_pos_x) free_device_memory(d_dt_pos_x);
+        if (d_dt_pos_y) free_device_memory(d_dt_pos_y);
+        if (d_dt_pos_y_step1) free_device_memory(d_dt_pos_y_step1);
+        if (d_dt_v) free_device_memory(d_dt_v);
+        init_device_memory(d_dt_pos_x, i32_bytes);
+        init_device_memory(d_dt_pos_y, i32_bytes);
+        init_device_memory(d_dt_pos_y_step1, i32_bytes);
+        init_device_memory(d_dt_v, i32_bytes);
+        dt_i32_bytes = i32_bytes;
+    }
+
+    copy_to_device_memory(d_dt_mask,
+                          reinterpret_cast<unsigned char*>(const_cast<uchar*>(mask_render_cpu.data)),
+                          u8_bytes);
+    copy_to_device_memory(d_dt_edge,
+                          reinterpret_cast<unsigned char*>(const_cast<uchar*>(edge_cpu.data)),
+                          u8_bytes);
+
+    h_MorphGradient7x7(d_dt_band, d_dt_mask, W, H);
+    h_EdgeBand(d_dt_edge_band, d_dt_edge, d_dt_band, W, H);
+
+    int roi[6] = {0, 0, W, H, W, H};
+    launch_kernal_processDT(d_dt_map,
+                            d_dt_pos_x,
+                            d_dt_pos_y,
+                            d_dt_edge_band,
+                            d_dt_edge_band,
+                            roi,
+                            d_dt_step1,
+                            d_dt_pos_y_step1,
+                            d_dt_z,
+                            d_dt_v);
+
+    h_AbsFloat(d_dt_map, W, H);
+
+    dist_map_out.create(H, W, CV_32FC1);
+    copy_to_host_memory(reinterpret_cast<float*>(dist_map_out.data),
+                        d_dt_map,
+                        f32_bytes);
+}
+
 bool pwp3d::OcclusionEdgeSegmentation(
     const cv::Mat& mask_render_cpu,
     const cv::Mat& edge_cpu,
@@ -1352,16 +1454,8 @@ bool pwp3d::OcclCandidateEdge(
     }
 
     // 4) DT map (far_ratio용) — 네 기존 로직
-    cv::Mat band;
-    cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(7,7));
-    cv::morphologyEx(mask_render_cpu, band, cv::MORPH_GRADIENT, kernel);
-
-    cv::Mat edge_band = cv::Mat::zeros(H,W,CV_8UC1);
-    edge_cpu.copyTo(edge_band, band);
-
-    cv::Mat edge_inv, dist_map;
-    cv::threshold(edge_band, edge_inv, 0, 255, cv::THRESH_BINARY_INV);
-    cv::distanceTransform(edge_inv, dist_map, cv::DIST_L2, 3);
+    cv::Mat dist_map;
+    DistanceTransformBandGPU(mask_render_cpu, edge_cpu, dist_map);
     const float c1 = 7.0f;
 
     auto compute_aspect = [&](const cv::Mat& region)->float{
@@ -1380,7 +1474,7 @@ bool pwp3d::OcclCandidateEdge(
             for(int x=0;x<W;++x){
                 if(!r[x]) continue;
                 ++all;
-                if(dist_map.at<float>(y,x) > c1) ++far;
+                if(std::fabs(dist_map.at<float>(y,x)) > c1) ++far;
             }
         }
         return (all>0) ? (float)far/(float)all : 0.0f;
@@ -2212,6 +2306,50 @@ void pwp3d::Destory_all(){
 	if (d_color_consistency_hist) {
 		free_device_memory(d_color_consistency_hist);
 		d_color_consistency_hist = nullptr;
+	}
+	if (d_dt_mask) {
+		free_device_memory(d_dt_mask);
+		d_dt_mask = nullptr;
+	}
+	if (d_dt_edge) {
+		free_device_memory(d_dt_edge);
+		d_dt_edge = nullptr;
+	}
+	if (d_dt_band) {
+		free_device_memory(d_dt_band);
+		d_dt_band = nullptr;
+	}
+	if (d_dt_edge_band) {
+		free_device_memory(d_dt_edge_band);
+		d_dt_edge_band = nullptr;
+	}
+	if (d_dt_map) {
+		free_device_memory(d_dt_map);
+		d_dt_map = nullptr;
+	}
+	if (d_dt_pos_x) {
+		free_device_memory(d_dt_pos_x);
+		d_dt_pos_x = nullptr;
+	}
+	if (d_dt_pos_y) {
+		free_device_memory(d_dt_pos_y);
+		d_dt_pos_y = nullptr;
+	}
+	if (d_dt_step1) {
+		free_device_memory(d_dt_step1);
+		d_dt_step1 = nullptr;
+	}
+	if (d_dt_pos_y_step1) {
+		free_device_memory(d_dt_pos_y_step1);
+		d_dt_pos_y_step1 = nullptr;
+	}
+	if (d_dt_z) {
+		free_device_memory(d_dt_z);
+		d_dt_z = nullptr;
+	}
+	if (d_dt_v) {
+		free_device_memory(d_dt_v);
+		d_dt_v = nullptr;
 	}
 
 	#ifdef OCCL_DATASET_MODE

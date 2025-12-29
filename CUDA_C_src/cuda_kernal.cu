@@ -627,6 +627,70 @@ __host__ void h_RGBToGray(unsigned char* img_grayscale, unsigned char* img_rgb_2
 	g_RGBToGray<<<grid, block>>>(img_grayscale, img_rgb_24, roi_width, roi_height);
 }
 
+__global__ void morph_gradient_7x7_ellipse_kernel(unsigned char* band, const unsigned char* mask, int width, int height){
+	unsigned int ix = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int iy = blockIdx.y * blockDim.y + threadIdx.y;
+	if (ix >= (unsigned int)width || iy >= (unsigned int)height) return;
+
+	unsigned char maxv = 0;
+	unsigned char minv = 255;
+
+	for (int dy = -3; dy <= 3; ++dy){
+		int yy = (int)iy + dy;
+		if (yy < 0 || yy >= height) continue;
+		for (int dx = -3; dx <= 3; ++dx){
+			if (dx * dx + dy * dy > 9) continue;
+			int xx = (int)ix + dx;
+			if (xx < 0 || xx >= width) continue;
+			unsigned char v = mask[yy * width + xx];
+			if (v > maxv) maxv = v;
+			if (v < minv) minv = v;
+		}
+	}
+
+	band[iy * width + ix] = maxv - minv;
+}
+
+__host__ void h_MorphGradient7x7(unsigned char* band, unsigned char* mask, int width, int height){
+	dim3 block(16, 16);
+	dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
+	
+	morph_gradient_7x7_ellipse_kernel<<<grid, block>>>(band, mask, width, height);
+}
+
+__global__ void edge_band_kernel(unsigned char* edge_band, const unsigned char* edge, const unsigned char* band, int width, int height){
+	unsigned int ix = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int iy = blockIdx.y * blockDim.y + threadIdx.y;
+	if (ix >= (unsigned int)width || iy >= (unsigned int)height) return;
+
+	unsigned int idx = iy * width + ix;
+	edge_band[idx] = (band[idx] != 0) ? edge[idx] : 0;
+}
+
+__host__ void h_EdgeBand(unsigned char* edge_band, unsigned char* edge, unsigned char* band, int width, int height){
+	dim3 block(16, 16);
+	dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
+	
+	edge_band_kernel<<<grid, block>>>(edge_band, edge, band, width, height);
+}
+
+__global__ void abs_float_kernel(float* image, int width, int height){
+	unsigned int ix = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int iy = blockIdx.y * blockDim.y + threadIdx.y;
+	if (ix >= (unsigned int)width || iy >= (unsigned int)height) return;
+
+	unsigned int idx = iy * width + ix;
+	float v = image[idx];
+	image[idx] = (v < 0.0f) ? -v : v;
+}
+
+__host__ void h_AbsFloat(float* image, int width, int height){
+	dim3 block(16, 16);
+	dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
+	
+	abs_float_kernel<<<grid, block>>>(image, width, height);
+}
+
 
 /// contour extration kernal
 __global__ void g_ContourImageGet(char* device_memory_contour_image, unsigned char* device_memory_mask_image, int image_width, int image_height){
@@ -1287,10 +1351,10 @@ __host__ void launch_kernal_processDT(float* image_dt, int* pos_x_dt, int* pos_y
 	int image_full_height = roi[5];
 
 	// grid, blocks for calculate distance-transform
-	dim3 grid_dt_column(128);
-	dim3 grid_dt_row(256);
 	dim3 block_dt_column(4);
 	dim3 block_dt_row(2);
+	dim3 grid_dt_column((image_full_width + block_dt_column.x - 1) / block_dt_column.x);
+	dim3 grid_dt_row((image_full_height + block_dt_row.x - 1) / block_dt_row.x);
 	
 	// grid, blocks for calculate H_e and delta_e
 	//dim3 grid_stepFunc(16, 32);
