@@ -6,6 +6,8 @@
 //#define DEBUG_COLOR_BASED_OCCL_VIEW // color based fg/bg/occl debug view
 //#define DEBUG_OCCL_SEGMENTATION
 //#define OCCL_DATASET_MODE
+//#define OCCL_DEBUG_LOG// gpu debug log for occlusion detect
+#define OCCL_OCC_MASK_LOG
 #define OCCL_LR_MODEL_USE
 
 #include "matplotlib-cpp.hpp"
@@ -264,6 +266,7 @@ private:
     void ColorConsistencyRefCPU(const cv::Mat& rgb_cpu,const cv::Mat& mask_cpu,const std::vector<float>& hist_ref,int bin_per_ch,float thresh_pf,cv::Mat& vis_out);
 	void ColorConsistencyRefGPU(const cv::Mat& rgb_cpu,const cv::Mat& mask_cpu,const std::vector<float>& hist_ref,int bin_per_ch,float thresh_pf,cv::Mat& vis_out);
 	void DistanceTransformBandGPU(const cv::Mat& mask_render_cpu,const cv::Mat& edge_cpu,cv::Mat& dist_map_out);
+	//void DebugOcclusionDump(const cv::Mat& frame_cpu,const cv::Mat& mask_render_cpu,const cv::Mat& edge_cpu,const std::vector<float>& fg_hist_ref,int bins_per_ch,float color_thresh_pf,const cv::Mat& occ_mask,const cv::Mat& debug_vis,float best_p,bool ok,int frame_id = -1,const char* out_dir = "occ_debug",bool show = true,bool save = false);
     bool OcclusionEdgeSegmentation(const cv::Mat& mask_render_cpu,
 	const cv::Mat& edge_cpu,cv::Mat& occ_region_mask,cv::Mat& debug_vis,EdgeFeatureSample* out_feat = nullptr);
 	bool OcclCandidateEdge(const cv::Mat& rgb_cpu,const cv::Mat& mask_render_cpu,const cv::Mat& edge_cpu,const std::vector<float>& fg_hist_ref,int bins_per_ch,float color_thresh_pf,const LRModel& lr_model,float lr_threshold,cv::Mat& occ_region_mask_out,cv::Mat& debug_vis_out,float* out_best_p = nullptr);
@@ -1066,6 +1069,98 @@ inline void pwp3d::DistanceTransformBandGPU(
                         f32_bytes);
 }
 
+/*inline void pwp3d::DebugOcclusionDump(
+    const cv::Mat& frame_cpu,
+    const cv::Mat& mask_render_cpu,
+    const cv::Mat& edge_cpu,
+    const std::vector<float>& fg_hist_ref,
+    int bins_per_ch,
+    float color_thresh_pf,
+    const cv::Mat& occ_mask,
+    const cv::Mat& debug_vis,
+    float best_p,
+    bool ok,
+    int frame_id,
+    const char* out_dir,
+    bool show,
+    bool save)
+{
+    if (!show && !save) return;
+    if (frame_cpu.empty() || mask_render_cpu.empty() || edge_cpu.empty()) return;
+
+    cv::Mat vis_color;
+    if (!fg_hist_ref.empty()) {
+        ColorConsistencyRefGPU(frame_cpu, mask_render_cpu, fg_hist_ref,
+                               bins_per_ch, color_thresh_pf, vis_color);
+    } else {
+        vis_color = cv::Mat(mask_render_cpu.rows, mask_render_cpu.cols, CV_8UC3,
+                            cv::Scalar(128,128,128));
+    }
+
+    cv::Mat dist_map;
+    DistanceTransformBandGPU(mask_render_cpu, edge_cpu, dist_map);
+
+    cv::Mat dist_abs;
+    cv::absdiff(dist_map, cv::Scalar(0), dist_abs);
+    double minv = 0.0, maxv = 0.0;
+    cv::minMaxLoc(dist_abs, &minv, &maxv);
+    const double scale = (maxv > 0.0) ? (255.0 / maxv) : 0.0;
+    cv::Mat dist_u8;
+    dist_abs.convertTo(dist_u8, CV_8UC1, scale);
+    cv::Mat dist_color;
+    cv::applyColorMap(dist_u8, dist_color, cv::COLORMAP_JET);
+
+    cv::Mat mask_bgr, edge_bgr, occ_bgr, ignored_overlay;
+    cv::cvtColor(mask_render_cpu, mask_bgr, cv::COLOR_GRAY2BGR);
+    cv::cvtColor(edge_cpu, edge_bgr, cv::COLOR_GRAY2BGR);
+    if (!occ_mask.empty()) {
+        cv::cvtColor(occ_mask, occ_bgr, cv::COLOR_GRAY2BGR);
+        ignored_overlay = frame_cpu.clone();
+        ignored_overlay.setTo(cv::Scalar(0,0,255), occ_mask);
+    } else {
+        occ_bgr = cv::Mat(mask_render_cpu.rows, mask_render_cpu.cols, CV_8UC3,
+                          cv::Scalar(0,0,0));
+        ignored_overlay = frame_cpu.clone();
+    }
+
+    cv::Mat debug_annot;
+    if (!debug_vis.empty()) {
+        debug_annot = debug_vis.clone();
+    } else {
+        debug_annot = cv::Mat(mask_render_cpu.rows, mask_render_cpu.cols, CV_8UC3,
+                              cv::Scalar(0,0,0));
+    }
+    const std::string label = cv::format("ok=%d  p=%.3f", ok ? 1 : 0, best_p);
+    cv::putText(debug_annot, label, cv::Point(8, 20), cv::FONT_HERSHEY_SIMPLEX,
+                0.5, cv::Scalar(255,255,0), 1);
+
+    if (show) {
+        //cv::imshow("occ_frame", frame_cpu);
+        //cv::imshow("occ_mask", mask_bgr);
+        cv::imshow("occ_edge", edge_bgr);
+        cv::imshow("occ_dist", dist_color);
+        //cv::imshow("occ_color", vis_color);
+        cv::imshow("occ_mask_out", occ_bgr);
+        cv::imshow("occ_ignored_overlay", ignored_overlay);
+        cv::imshow("occ_debug_vis", debug_annot);
+        cv::waitKey(1);
+    }
+
+    if (save) {
+        fs::create_directories(out_dir);
+        static int s_id = 0;
+        int id = (frame_id >= 0) ? frame_id : s_id++;
+        cv::imwrite(cv::format("%s/frame_%06d.png", out_dir, id), frame_cpu);
+        cv::imwrite(cv::format("%s/mask_%06d.png", out_dir, id), mask_bgr);
+        cv::imwrite(cv::format("%s/edge_%06d.png", out_dir, id), edge_bgr);
+        cv::imwrite(cv::format("%s/dist_%06d.png", out_dir, id), dist_color);
+        cv::imwrite(cv::format("%s/color_%06d.png", out_dir, id), vis_color);
+        cv::imwrite(cv::format("%s/occ_%06d.png", out_dir, id), occ_bgr);
+        cv::imwrite(cv::format("%s/ignored_%06d.png", out_dir, id), ignored_overlay);
+        cv::imwrite(cv::format("%s/debug_%06d.png", out_dir, id), debug_annot);
+    }
+}*/
+
 bool pwp3d::OcclusionEdgeSegmentation(
     const cv::Mat& mask_render_cpu,
     const cv::Mat& edge_cpu,
@@ -1399,12 +1494,27 @@ bool pwp3d::OcclCandidateEdge(
     // 0) edge_inside
     cv::Mat edge_inside;
     edge_cpu.copyTo(edge_inside, mask_render_cpu);
-    if (cv::countNonZero(edge_inside)==0) return false;
+    const int edge_nz = cv::countNonZero(edge_inside);
+#ifdef OCCL_DEBUG_LOG
+    //std::cout << "[OCCL_ML] mask_nz=" << cv::countNonZero(mask_render_cpu)
+      //        << " edge_nz=" << edge_nz << std::endl;
+#endif
+    if (edge_nz == 0) {
+#ifdef OCCL_DEBUG_LOG
+        //std::cout << "[OCCL_ML] early return: edge_inside empty" << std::endl;
+#endif
+        return false;
+    }
 
     // 1) contour + dist_to_boundary
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(mask_render_cpu, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_NONE);
-    if (contours.empty()) return false;
+    if (contours.empty()) {
+#ifdef OCCL_DEBUG_LOG
+        //std::cout << "[OCCL_ML] early return: contours empty" << std::endl;
+#endif
+        return false;
+    }
 
     size_t max_idx=0; double max_area=0.0;
     for(size_t i=0;i<contours.size();++i){
@@ -1421,10 +1531,18 @@ bool pwp3d::OcclCandidateEdge(
     // 2) connected components
     cv::Mat labels;
     int n_labels = cv::connectedComponents(edge_inside, labels, 8, CV_32S);
-    if (n_labels <= 1) return false;
+    if (n_labels <= 1) {
+#ifdef OCCL_DEBUG_LOG
+        //std::cout << "[OCCL_ML] early return: connectedComponents n_labels="
+          //        << n_labels << std::endl;
+#endif
+        return false;
+    }
 
-    std::vector<std::vector<cv::Point>> edge_pts(n_labels);
     std::vector<std::vector<cv::Point>> boundary_pts(n_labels);
+    std::vector<int> edge_counts(n_labels, 0);
+    std::vector<double> sum_pen(n_labels, 0.0);
+    std::vector<int> cnt_pen(n_labels, 0);
 
     const float boundary_th = 1.5f;
     const float min_span    = 15.0f;
@@ -1438,8 +1556,11 @@ bool pwp3d::OcclCandidateEdge(
             int lbl = lrow[x];
             if(lbl<=0) continue;
             cv::Point p(x,y);
-            edge_pts[lbl].push_back(p);
-            if(dist_to_boundary.at<float>(y,x) <= boundary_th)
+            edge_counts[lbl]++;
+            float db = dist_to_boundary.at<float>(y,x);
+            sum_pen[lbl] += db;
+            cnt_pen[lbl]++;
+            if(db <= boundary_th)
                 boundary_pts[lbl].push_back(p);
         }
     }
@@ -1457,43 +1578,25 @@ bool pwp3d::OcclCandidateEdge(
     cv::Mat dist_map;
     DistanceTransformBandGPU(mask_render_cpu, edge_cpu, dist_map);
     const float c1 = 7.0f;
+    cv::Mat far_mask;
+    cv::compare(dist_map, c1, far_mask, cv::CMP_GT);
 
-    auto compute_aspect = [&](const cv::Mat& region)->float{
-        std::vector<cv::Point> pts;
-        cv::findNonZero(region, pts);
-        if(pts.empty()) return 0.0f;
-        cv::Rect bb = cv::boundingRect(pts);
-        if(bb.height<=0) return 0.0f;
-        return (float)bb.width/(float)bb.height;
+    cv::Mat red_mask;
+    cv::inRange(vis_color, cv::Scalar(0, 0, 201), cv::Scalar(49, 49, 255), red_mask);
+    cv::Mat tmp_mask(H, W, CV_8UC1);
+
+    auto compute_far_ratio = [&](const cv::Mat& region, float area)->float{
+        if (area <= 0.0f) return 0.0f;
+        cv::bitwise_and(region, far_mask, tmp_mask);
+        float far = (float)cv::countNonZero(tmp_mask);
+        return far / area;
     };
 
-    auto compute_far_ratio = [&](const cv::Mat& region)->float{
-        int all=0, far=0;
-        for(int y=0;y<H;++y){
-            const uchar* r = region.ptr<uchar>(y);
-            for(int x=0;x<W;++x){
-                if(!r[x]) continue;
-                ++all;
-                if(std::fabs(dist_map.at<float>(y,x)) > c1) ++far;
-            }
-        }
-        return (all>0) ? (float)far/(float)all : 0.0f;
-    };
-
-    auto bad_color_ratio = [&](const cv::Mat& region)->float{
-        int all=0, bad=0;
-        for(int y=0;y<H;++y){
-            const uchar* r = region.ptr<uchar>(y);
-            const cv::Vec3b* v = vis_color.ptr<cv::Vec3b>(y);
-            for(int x=0;x<W;++x){
-                if(!r[x]) continue;
-                ++all;
-                const cv::Vec3b &c = v[x];
-                bool is_red = (c[2] > 200 && c[0] < 50 && c[1] < 50);
-                if(is_red) ++bad;
-            }
-        }
-        return (all>0) ? (float)bad/(float)all : 0.0f;
+    auto bad_color_ratio = [&](const cv::Mat& region, float area)->float{
+        if (area <= 0.0f) return 0.0f;
+        cv::bitwise_and(region, red_mask, tmp_mask);
+        float bad = (float)cv::countNonZero(tmp_mask);
+        return bad / area;
     };
 
     // 5) 후보 만들기 + LR 평가
@@ -1501,7 +1604,7 @@ bool pwp3d::OcclCandidateEdge(
     cands.reserve(n_labels);
 
     for(int lbl=1; lbl<n_labels; ++lbl){
-        if ((int)edge_pts[lbl].size() < min_edge_px) continue;
+        if (edge_counts[lbl] < min_edge_px) continue;
         auto& bpts = boundary_pts[lbl];
         if (bpts.size() < 2) continue;
 
@@ -1517,62 +1620,40 @@ bool pwp3d::OcclCandidateEdge(
         OcclCandidateEdgeInfo cand;
         cand.lbl = lbl;
         cand.span = max_d;
-        cand.edge_px = (int)edge_pts[lbl].size();
+        cand.edge_px = edge_counts[lbl];
 
         // edge mask
-        cand.edge_mask = cv::Mat::zeros(H,W,CV_8UC1);
-        for(const auto& p: edge_pts[lbl]) cand.edge_mask.at<uchar>(p)=255;
+        cv::compare(labels, lbl, cand.edge_mask, cv::CMP_EQ);
 
         // split
-        cv::Mat mask_split = mask_render_cpu.clone();
+        cv::Mat mask_split;
+        mask_render_cpu.copyTo(mask_split);
         mask_split.setTo(0, cand.edge_mask);
 
-        cv::Mat region_labels;
-        int n_regions = cv::connectedComponents(mask_split, region_labels, 4, CV_32S);
+        cv::Mat region_labels, stats, centroids;
+        int n_regions = cv::connectedComponentsWithStats(mask_split, region_labels, stats, centroids, 4, CV_32S);
         if (n_regions <= 2) continue;
 
-        std::vector<int> sizes(n_regions,0);
-        for(int y=0;y<H;++y){
-            const int* row=region_labels.ptr<int>(y);
-            for(int x=0;x<W;++x){
-                int rl=row[x];
-                if(rl>0) sizes[rl]++;
-            }
-        }
         int r1=-1,r2=-1;
         for(int rl=1; rl<n_regions; ++rl){
-            if(r1<0 || sizes[rl] > sizes[r1]){ r2=r1; r1=rl; }
-            else if(r2<0 || sizes[rl] > sizes[r2]){ r2=rl; }
+            int area = stats.at<int>(rl, cv::CC_STAT_AREA);
+            if(r1<0 || area > stats.at<int>(r1, cv::CC_STAT_AREA)){ r2=r1; r1=rl; }
+            else if(r2<0 || area > stats.at<int>(r2, cv::CC_STAT_AREA)){ r2=rl; }
         }
         if(r1<0 || r2<0) continue;
 
-        cand.regionA = cv::Mat::zeros(H,W,CV_8UC1);
-        cand.regionB = cv::Mat::zeros(H,W,CV_8UC1);
-        for(int y=0;y<H;++y){
-            const int* row=region_labels.ptr<int>(y);
-            uchar* a=cand.regionA.ptr<uchar>(y);
-            uchar* b=cand.regionB.ptr<uchar>(y);
-            for(int x=0;x<W;++x){
-                int rl=row[x];
-                if(rl==r1) a[x]=255;
-                else if(rl==r2) b[x]=255;
-            }
-        }
+        cv::compare(region_labels, r1, cand.regionA, cv::CMP_EQ);
+        cv::compare(region_labels, r2, cand.regionB, cv::CMP_EQ);
 
         // feature
         EdgeFeatureSample f{};
-        double sum_pen=0.0; int cnt_pen=0;
-        for(const auto& p: edge_pts[lbl]){
-            sum_pen += dist_to_boundary.at<float>(p.y,p.x);
-            cnt_pen++;
-        }
-        f.f_penetration = (cnt_pen>0)? (float)(sum_pen/cnt_pen):0.0f;
+        f.f_penetration = (cnt_pen[lbl]>0)? (float)(sum_pen[lbl]/cnt_pen[lbl]):0.0f;
 
         float diag = std::sqrt((float)(H*H + W*W));
-        f.f_edge_len_norm = (diag>0.0f) ? (float)edge_pts[lbl].size()/diag : 0.0f;
+        f.f_edge_len_norm = (diag>0.0f) ? (float)edge_counts[lbl]/diag : 0.0f;
 
-        float areaA=(float)cv::countNonZero(cand.regionA);
-        float areaB=(float)cv::countNonZero(cand.regionB);
+        float areaA=(float)stats.at<int>(r1, cv::CC_STAT_AREA);
+        float areaB=(float)stats.at<int>(r2, cv::CC_STAT_AREA);
         f.f_region_area_A=areaA;
         f.f_region_area_B=areaB;
 
@@ -1580,17 +1661,23 @@ bool pwp3d::OcclCandidateEdge(
         float minArea=std::min(areaA,areaB);
         f.f_area_ratio = (maxArea>0.0f) ? (minArea/maxArea) : 0.0f;
 
-        f.f_aspect_A = compute_aspect(cand.regionA);
-        f.f_aspect_B = compute_aspect(cand.regionB);
+        auto aspect_from_stats = [&](int rl)->float{
+            int w = stats.at<int>(rl, cv::CC_STAT_WIDTH);
+            int h = stats.at<int>(rl, cv::CC_STAT_HEIGHT);
+            if (h <= 0) return 0.0f;
+            return (float)w / (float)h;
+        };
+        f.f_aspect_A = aspect_from_stats(r1);
+        f.f_aspect_B = aspect_from_stats(r2);
 
-        float farA = compute_far_ratio(cand.regionA);
-        float farB = compute_far_ratio(cand.regionB);
+        float farA = compute_far_ratio(cand.regionA, areaA);
+        float farB = compute_far_ratio(cand.regionB, areaB);
         f.f_far_ratio_A = farA;
         f.f_far_ratio_B = farB;
         f.f_far_diff    = farA - farB;
 
-        float badA = bad_color_ratio(cand.regionA);
-        float badB = bad_color_ratio(cand.regionB);
+        float badA = bad_color_ratio(cand.regionA, areaA);
+        float badB = bad_color_ratio(cand.regionB, areaB);
         f.f_color_bad_A = badA;
         f.f_color_bad_B = badB;
         f.f_color_diff  = badA - badB;
@@ -1611,7 +1698,12 @@ else                 cand.regionB.copyTo(cand.occ_mask);
         cands.push_back(std::move(cand));
     }
 
-    if (cands.empty()) return false;
+    if (cands.empty()) {
+#ifdef OCCL_DEBUG_LOG
+        std::cout << "[OCCL_ML] early return: no candidates" << std::endl;
+#endif
+        return false;
+    }
 
     // 6) best 후보 선택
     int best_i=0;
@@ -1622,7 +1714,19 @@ else                 cand.regionB.copyTo(cand.occ_mask);
     if(out_best_p) *out_best_p = best_p;
 
     // 7) threshold 적용
-    if (best_p < lr_threshold) return false;
+    if (best_p < lr_threshold) {
+#ifdef OCCL_DEBUG_LOG
+      //  std::cout << "[OCCL_ML] early return: best_p " << best_p
+        //          << " < lr_threshold " << lr_threshold
+          //        << " (cands=" << cands.size() << ")"
+            //      << std::endl;
+#endif
+        return false;
+    }
+#ifdef OCCL_DEBUG_LOG
+   // std::cout << "[OCCL_ML] ok: best_p=" << best_p
+     //         << " cands=" << cands.size() << std::endl;
+#endif
 
     // 8) 출력
     cands[best_i].occ_mask.copyTo(occ_region_mask_out);
@@ -2029,18 +2133,32 @@ if (!has_fg_hist_ref_level1 && maxNow > 1e-6) {
 
 #ifdef OCCL_LR_MODEL_USE
  if (!occl_ml_done_this_frame_) {// --- inputs needed for OcclCandidateEdge ---
-cv::Mat mask_render_cpu(256, 256, CV_8UC1);
-copy_to_host_memory(mask_render_cpu.data, cam1_level1.mask_image, 256*256);
+int w = cam1_level1.width;
+int h = cam1_level1.height;
+cv::Mat mask_render_cpu(h, w, CV_8UC1);
+copy_to_host_memory(mask_render_cpu.data, cam1_level1.mask_image, w * h);
 
-cv::Mat frame_cpu(256, 256, CV_8UC3);
-copy_to_host_memory(frame_cpu.data, cam1_level1.rgb_image, 256*256*3);
+cv::Mat frame_cpu(h, w, CV_8UC3);
+copy_to_host_memory(frame_cpu.data, cam1_level1.rgb_image, w * h * 3);
 
 // build edge_cpu
 cv::Mat gray_cpu, edge_cpu;
 
-// NOTE: if your frame_cpu is actually RGB order, use COLOR_RGB2GRAY.
-// If it’s OpenCV standard BGR, use COLOR_BGR2GRAY.
-cv::cvtColor(frame_cpu, gray_cpu, cv::COLOR_BGR2GRAY);
+bool gray_from_device = false;
+gray_cpu = cv::Mat(h, w, CV_8UC1);
+if (cam1_level1.gray_image_current) {
+    copy_to_host_memory(gray_cpu.data, cam1_level1.gray_image_current, w * h);
+    gray_from_device = true;
+} else {
+    cv::cvtColor(frame_cpu, gray_cpu, cv::COLOR_RGB2GRAY);
+}
+
+#ifdef OCCL_DEBUG_LOG
+double gray_min = 0.0, gray_max = 0.0;
+cv::minMaxLoc(gray_cpu, &gray_min, &gray_max);
+//std::cout << "[OCCL_ML] gray_from_device=" << (gray_from_device ? 1 : 0)
+          //<< " gray_min=" << gray_min << " gray_max=" << gray_max << std::endl;
+#endif
 
 cv::GaussianBlur(gray_cpu, gray_cpu, cv::Size(3,3), 0);
 
@@ -2048,8 +2166,52 @@ double high = 50;
 double low  = 0.4 * high;
 cv::Canny(gray_cpu, edge_cpu, low, high, 3, true);
 
+int edge_total_nz = cv::countNonZero(edge_cpu);
+#ifdef OCCL_DEBUG_LOG
+//std::cout << "[OCCL_ML] edge_total_nz=" << edge_total_nz << std::endl;
+#endif
+if (edge_total_nz == 0) {
+    high = 20;
+    low = 5;
+    cv::Canny(gray_cpu, edge_cpu, low, high, 3, true);
+    edge_total_nz = cv::countNonZero(edge_cpu);
+#ifdef OCCL_DEBUG_LOG
+   // std::cout << "[OCCL_ML] edge retry low/high=" << low << "/" << high
+     //         << " edge_total_nz=" << edge_total_nz << std::endl;
+#endif
+}
+
 // bins_per_ch must be visible here
 const int bins_per_ch = (1 << F_HISTOGRAM_PARAM_CH_POW);
+
+if (!has_fg_hist_ref_level1) {
+    const size_t hist_total =
+        (size_t)bins_per_ch * bins_per_ch * bins_per_ch;
+    std::vector<float> h_hist_f_now(hist_total);
+    copy_to_host_memory(h_hist_f_now.data(),
+                        cam1_level1.histogram_f_Normalize,
+                        hist_total * sizeof(float));
+
+    double minNow = 0.0, maxNow = 0.0;
+    cv::Mat hist_now_mat(
+        1,
+        (int)h_hist_f_now.size(),
+        CV_32FC1,
+        (void*)h_hist_f_now.data());
+    cv::minMaxLoc(hist_now_mat, &minNow, &maxNow);
+
+    if (maxNow > 1e-6) {
+        fg_hist_ref_level1 = h_hist_f_now;
+        has_fg_hist_ref_level1 = true;
+#ifdef OCCL_DEBUG_LOG
+        //std::cout << "[OCCL_ML] set fg_hist_ref_level1, maxNow=" << maxNow << std::endl;
+#endif
+    } else {
+#ifdef OCCL_DEBUG_LOG
+       // std::cout << "[OCCL_ML] ref not set, maxNow=" << maxNow << std::endl;
+#endif
+    }
+}
 
 // --- call ---
 cv::Mat occ_ml, dbg_ml;
@@ -2060,7 +2222,33 @@ bool ok = occl_lr_.valid() &&
                             fg_hist_ref_level1, bins_per_ch, 0.0015f,
                             occl_lr_, 0.75f,
                             occ_ml, dbg_ml, &best_p);
-							      
+
+// occlusion mask -> GPU (contour energy ignore)
+if (cam1_level1.occ_mask_image) {
+    set_device_memory(cam1_level1.occ_mask_image, 0, (size_t)w * h);
+    if (ok && !occ_ml.empty()) {
+        const int occ_nz = cv::countNonZero(occ_ml);
+        if (occ_nz > 0) {
+            copy_to_device_memory(cam1_level1.occ_mask_image,
+                                  reinterpret_cast<unsigned char*>(occ_ml.data),
+                                  (size_t)w * h);
+#ifdef OCCL_OCC_MASK_LOG
+            std::cout << "[OCCL_MASK] applied pixels=" << occ_nz
+                      << " / " << (w * h) << std::endl;
+#endif
+        } else {
+#ifdef OCCL_OCC_MASK_LOG
+            std::cout << "[OCCL_MASK] occ_ml empty (nz=0)" << std::endl;
+#endif
+        }
+    }
+}
+
+// Debug: remote면 show=false, save=true로 결과 확인
+/*DebugOcclusionDump(frame_cpu, mask_render_cpu, edge_cpu,
+                   fg_hist_ref_level1, bins_per_ch, 0.0015f,
+                   occ_ml, dbg_ml, best_p, ok);*/
+
 		occl_ml_done_this_frame_ = true; // ✅ 이 프레임은 끝!
     
 

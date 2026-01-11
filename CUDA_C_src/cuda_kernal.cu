@@ -1269,7 +1269,9 @@ __global__ void processDT_step2(float* dt_image_step2, int dt_full_width, int dt
 		//return;
 	//}
 	
-	int offset = (threadIdx.x + blockIdx.x * blockDim.x) * dt_full_width;
+	int row = threadIdx.x + blockIdx.x * blockDim.x;
+	if (row >= dt_height) return;
+	int offset = row * dt_full_width;
 	
 	float* f = dt_image_step1 + offset;
 
@@ -1335,9 +1337,21 @@ __global__ void processDT_step2(float* dt_image_step2, int dt_full_width, int dt
 				
 				//d[q] = __fsqrt_ru(__mul24(q - v[k], q - v[k]) + f[v[k]]);
 				//d[q] = __fsqrt_ru(dist);
-				pos_x_row[q] = v[k] + min_x;
-				pos_y_row[q] = f_pos[v[k]];
-				d[q] = (sign_mask_row[q] == sign_mask[pos_x_row[q] + ( pos_y_row[q] * dt_width )]) ? -__fsqrt_ru(dist) : __fsqrt_ru(dist);
+				int px = v[k] + min_x;
+				int py_raw = f_pos[v[k]];
+				bool py_valid = (py_raw >= min_y && py_raw < max_y);
+				int py = py_raw;
+				if (px < min_x) px = min_x;
+				else if (px >= max_x) px = max_x - 1;
+				if (py < min_y) py = min_y;
+				else if (py >= max_y) py = max_y - 1;
+				pos_x_row[q] = px;
+				pos_y_row[q] = py;
+				if (py_valid) {
+					d[q] = (sign_mask_row[q] == sign_mask[px + ( py * dt_width )]) ? -__fsqrt_ru(dist) : __fsqrt_ru(dist);
+				} else {
+					d[q] = __fsqrt_ru(dist);
+				}
 			//}
 		}
   }
@@ -1522,10 +1536,13 @@ __global__ void g_JacobianCalculation(float* J_0, float* J_1, float* J_2, float*
 		}
 	}
 	if (is_occ) {
-    // contour 관련 항만 제거 (texture는 유지)
+    // contour + texture 모두 제거
     F_1 = 0.0f;
     J0_1 = 0.0f; J1_1 = 0.0f; J2_1 = 0.0f;
     J3_1 = 0.0f; J4_1 = 0.0f; J5_1 = 0.0f;
+    J0_t_1 = 0.0f; J1_t_1 = 0.0f; J2_t_1 = 0.0f;
+    J3_t_1 = 0.0f; J4_t_1 = 0.0f; J5_t_1 = 0.0f;
+    H_texture_1 = 0.0f;
 }
 
 	// Assign value to device memory
