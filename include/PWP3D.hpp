@@ -9,10 +9,16 @@
 //#define OCCL_DEBUG_LOG// gpu debug log for occlusion detect
 #define OCCL_OCC_MASK_LOG
 #define OCCL_LR_MODEL_USE
+#define RECORD_FRAMES
 
 #include "matplotlib-cpp.hpp"
 #include <vector>
 #include<chrono>
+#include <deque>
+#include <mutex>
+#include <condition_variable>
+#include <atomic>
+#include <iomanip>
 #include <opencv2/ximgproc.hpp> // Structured Edge
 #include <opencv2/highgui.hpp> // Im show
 #include <math/twist_exp.h>
@@ -349,6 +355,43 @@ private:
     LRModel occl_lr_;
 	#endif
 
+	#ifdef RECORD_FRAMES
+	struct RecordItem {
+		cv::Mat rgb;
+		cv::Mat mask;
+		int frame_id = 0;
+		double t_glfw = 0.0;
+		float ratio = 0.0f;
+		int is_occluded = 0;
+		int level = -1;
+	};
+
+	std::thread record_thread_;
+	std::mutex record_mutex_;
+	std::condition_variable record_cv_;
+	std::deque<RecordItem> record_queue_;
+	std::atomic<bool> record_thread_running_{false};
+	std::ofstream record_csv_;
+	fs::path record_root_dir_;
+	int record_frame_id_ = 0;
+
+	void StartRecordThread();
+	void StopRecordThread();
+	void RecordThreadMain();
+	void EnqueueRecordFrame(const cv::Mat& rgb,
+	                        const cv::Mat& mask,
+	                        double t_glfw,
+	                        float ratio,
+	                        int is_occluded,
+	                        int level);
+	void Recordframe(const cv::Mat& rgb,
+	                 const cv::Mat& mask,
+	                 double t_glfw,
+	                 float ratio,
+	                 int is_occluded,
+	                 int level);
+	#endif
+
 
 
 	
@@ -438,6 +481,10 @@ void pwp3d::Initilize(){
     #ifdef OCCL_LR_MODEL_USE
     LoadLRModel_Hardcoded(occl_lr_);
     #endif
+
+	#ifdef RECORD_FRAMES
+	StartRecordThread();
+	#endif
 
 }
 
@@ -2249,6 +2296,23 @@ if (cam1_level1.occ_mask_image) {
                    fg_hist_ref_level1, bins_per_ch, 0.0015f,
                    occ_ml, dbg_ml, best_p, ok);*/
 
+	#ifdef RECORD_FRAMES
+	{
+		int mask_nz = cv::countNonZero(mask_render_cpu);
+		int occ_nz = 0;
+		cv::Mat occ_mask_save;
+		if (ok && !occ_ml.empty()) {
+			occ_nz = cv::countNonZero(occ_ml);
+			occ_mask_save = occ_ml;
+		} else {
+			occ_mask_save = cv::Mat::zeros(mask_render_cpu.size(), mask_render_cpu.type());
+		}
+		float occ_ratio = (mask_nz > 0) ? static_cast<float>(occ_nz) / mask_nz : 0.0f;
+		int is_occluded = (occ_nz > 0) ? 1 : 0;
+		Recordframe(frame_cpu, occ_mask_save, glfwGetTime(), occ_ratio, is_occluded, level_num);
+	}
+	#endif
+
 		occl_ml_done_this_frame_ = true; // ✅ 이 프레임은 끝!
     
 
@@ -2540,6 +2604,10 @@ void pwp3d::Destory_all(){
 		d_dt_v = nullptr;
 	}
 
+	#ifdef RECORD_FRAMES
+	StopRecordThread();
+	#endif
+
 	#ifdef OCCL_DATASET_MODE
     	if (occl_csv_.is_open()) {
         	occl_csv_.close();
@@ -2548,6 +2616,156 @@ void pwp3d::Destory_all(){
 
 	
 }
+
+#ifdef RECORD_FRAMES
+void pwp3d::StartRecordThread()
+{
+	if (record_thread_running_) {
+		return;
+	}
+
+	record_frame_id_ = 0;
+	{
+		std::lock_guard<std::mutex> lock(record_mutex_);
+		record_queue_.clear();
+	}
+
+	char time_buf[32] = {0};
+	std::time_t now = std::time(nullptr);
+	std::tm tm_now = *std::localtime(&now);
+	std::strftime(time_buf, sizeof(time_buf), "%Y-%m-%d_%H-%M-%S", &tm_now);
+
+	fs::path base_dir = fs::path("recordings") / ("session_" + std::string(time_buf));
+	fs::create_directories(base_dir / "rgb");
+	fs::create_directories(base_dir / "mask");
+	record_root_dir_ = base_dir;
+
+	if (record_csv_.is_open()) {
+		record_csv_.close();
+	}
+	fs::path meta_path = base_dir / "meta.csv";
+	record_csv_.open(meta_path.string(), std::ios::out);
+	if (!record_csv_) {
+		std::cout << "[Record] failed to open meta.csv: " << meta_path.string() << std::endl;
+		return;
+	}
+	record_csv_ << "frame_id,t_glfw,ratio,isOccluded,level\n";
+	record_csv_ << std::fixed << std::setprecision(6);
+
+	record_thread_running_ = true;
+	record_thread_ = std::thread(&pwp3d::RecordThreadMain, this);
+
+	std::cout << "[Record] started: " << record_root_dir_.string() << std::endl;
+}
+
+void pwp3d::StopRecordThread()
+{
+	if (!record_thread_running_) {
+		if (record_thread_.joinable()) {
+			record_thread_.join();
+		}
+		if (record_csv_.is_open()) {
+			record_csv_.close();
+		}
+		return;
+	}
+
+	record_thread_running_ = false;
+	record_cv_.notify_all();
+
+	if (record_thread_.joinable()) {
+		record_thread_.join();
+	}
+	if (record_csv_.is_open()) {
+		record_csv_.close();
+	}
+}
+
+void pwp3d::Recordframe(const cv::Mat& rgb,
+                        const cv::Mat& mask,
+                        double t_glfw,
+                        float ratio,
+                        int is_occluded,
+                        int level)
+{
+	EnqueueRecordFrame(rgb, mask, t_glfw, ratio, is_occluded, level);
+}
+
+void pwp3d::EnqueueRecordFrame(const cv::Mat& rgb,
+                               const cv::Mat& mask,
+                               double t_glfw,
+                               float ratio,
+                               int is_occluded,
+                               int level)
+{
+	if (!record_thread_running_) {
+		return;
+	}
+
+	RecordItem item;
+	item.frame_id = record_frame_id_++;
+	item.t_glfw = t_glfw;
+	item.ratio = ratio;
+	item.is_occluded = is_occluded;
+	item.level = level;
+	item.rgb = rgb.clone();
+	item.mask = mask.clone();
+
+	{
+		std::lock_guard<std::mutex> lock(record_mutex_);
+		record_queue_.push_back(std::move(item));
+	}
+	record_cv_.notify_one();
+}
+
+void pwp3d::RecordThreadMain()
+{
+	while (true) {
+		RecordItem item;
+		{
+			std::unique_lock<std::mutex> lock(record_mutex_);
+			record_cv_.wait(lock, [this] {
+				return !record_queue_.empty() || !record_thread_running_;
+			});
+
+			if (record_queue_.empty()) {
+				if (!record_thread_running_) {
+					break;
+				}
+				continue;
+			}
+
+			item = std::move(record_queue_.front());
+			record_queue_.pop_front();
+		}
+
+		std::string rgb_name = cv::format("frame_%06d.png", item.frame_id);
+		std::string mask_name = cv::format("frame_%06d.png", item.frame_id);
+
+		fs::path rgb_path = record_root_dir_ / "rgb" / rgb_name;
+		fs::path mask_path = record_root_dir_ / "mask" / mask_name;
+
+		cv::Mat bgr;
+		if (item.rgb.channels() == 3) {
+			cv::cvtColor(item.rgb, bgr, cv::COLOR_RGB2BGR);
+		} else {
+			bgr = item.rgb;
+		}
+
+		cv::imwrite(rgb_path.string(), bgr);
+		cv::imwrite(mask_path.string(), item.mask);
+
+		if (record_csv_.is_open()) {
+			record_csv_ << item.frame_id << ","
+			            << item.t_glfw << ","
+			            << item.ratio << ","
+			            << item.is_occluded << ","
+			            << item.level << "\n";
+			record_csv_.flush();
+		}
+	}
+}
+#endif
 
 
 #ifdef OCCL_DATASET_MODE
