@@ -359,6 +359,7 @@ private:
 	struct RecordItem {
 		cv::Mat rgb;
 		cv::Mat mask;
+		cv::Mat full_mask;
 		int frame_id = 0;
 		double t_glfw = 0.0;
 		float ratio = 0.0f;
@@ -380,12 +381,14 @@ private:
 	void RecordThreadMain();
 	void EnqueueRecordFrame(const cv::Mat& rgb,
 	                        const cv::Mat& mask,
+	                        const cv::Mat& full_mask,
 	                        double t_glfw,
 	                        float ratio,
 	                        int is_occluded,
 	                        int level);
 	void Recordframe(const cv::Mat& rgb,
 	                 const cv::Mat& mask,
+	                 const cv::Mat& full_mask,
 	                 double t_glfw,
 	                 float ratio,
 	                 int is_occluded,
@@ -2309,7 +2312,8 @@ if (cam1_level1.occ_mask_image) {
 		}
 		float occ_ratio = (mask_nz > 0) ? static_cast<float>(occ_nz) / mask_nz : 0.0f;
 		int is_occluded = (occ_nz > 0) ? 1 : 0;
-		Recordframe(frame_cpu, occ_mask_save, glfwGetTime(), occ_ratio, is_occluded, level_num);
+		Recordframe(frame_cpu, occ_mask_save, mask_render_cpu,
+		            glfwGetTime(), occ_ratio, is_occluded, level_num);
 	}
 	#endif
 
@@ -2638,6 +2642,8 @@ void pwp3d::StartRecordThread()
 	fs::path base_dir = fs::path("recordings") / ("session_" + std::string(time_buf));
 	fs::create_directories(base_dir / "rgb");
 	fs::create_directories(base_dir / "mask");
+	fs::create_directories(base_dir / "mask_full");
+	fs::create_directories(base_dir / "mask_vis");
 	record_root_dir_ = base_dir;
 
 	if (record_csv_.is_open()) {
@@ -2683,16 +2689,18 @@ void pwp3d::StopRecordThread()
 
 void pwp3d::Recordframe(const cv::Mat& rgb,
                         const cv::Mat& mask,
+                        const cv::Mat& full_mask,
                         double t_glfw,
                         float ratio,
                         int is_occluded,
                         int level)
 {
-	EnqueueRecordFrame(rgb, mask, t_glfw, ratio, is_occluded, level);
+	EnqueueRecordFrame(rgb, mask, full_mask, t_glfw, ratio, is_occluded, level);
 }
 
 void pwp3d::EnqueueRecordFrame(const cv::Mat& rgb,
                                const cv::Mat& mask,
+                               const cv::Mat& full_mask,
                                double t_glfw,
                                float ratio,
                                int is_occluded,
@@ -2710,6 +2718,7 @@ void pwp3d::EnqueueRecordFrame(const cv::Mat& rgb,
 	item.level = level;
 	item.rgb = rgb.clone();
 	item.mask = mask.clone();
+	item.full_mask = full_mask.clone();
 
 	{
 		std::lock_guard<std::mutex> lock(record_mutex_);
@@ -2744,6 +2753,8 @@ void pwp3d::RecordThreadMain()
 
 		fs::path rgb_path = record_root_dir_ / "rgb" / rgb_name;
 		fs::path mask_path = record_root_dir_ / "mask" / mask_name;
+		fs::path full_mask_path = record_root_dir_ / "mask_full" / mask_name;
+		fs::path mask_vis_path = record_root_dir_ / "mask_vis" / mask_name;
 
 		cv::Mat bgr;
 		if (item.rgb.channels() == 3) {
@@ -2754,6 +2765,27 @@ void pwp3d::RecordThreadMain()
 
 		cv::imwrite(rgb_path.string(), bgr);
 		cv::imwrite(mask_path.string(), item.mask);
+		if (!item.full_mask.empty()) {
+			cv::imwrite(full_mask_path.string(), item.full_mask);
+		}
+
+		cv::Mat mask_vis;
+		if (!item.full_mask.empty() && !item.mask.empty()) {
+			cv::Mat occ_in_obj;
+			cv::Mat nonocc_mask;
+			cv::bitwise_and(item.full_mask, item.mask, occ_in_obj);
+			cv::bitwise_not(occ_in_obj, nonocc_mask);
+			cv::bitwise_and(item.full_mask, nonocc_mask, nonocc_mask);
+			mask_vis = cv::Mat::zeros(item.full_mask.size(), CV_8UC3);
+			mask_vis.setTo(cv::Scalar(0, 255, 0), nonocc_mask);
+			mask_vis.setTo(cv::Scalar(0, 0, 255), occ_in_obj);
+		} else if (!item.mask.empty()) {
+			mask_vis = cv::Mat::zeros(item.mask.size(), CV_8UC3);
+			mask_vis.setTo(cv::Scalar(0, 0, 255), item.mask);
+		}
+		if (!mask_vis.empty()) {
+			cv::imwrite(mask_vis_path.string(), mask_vis);
+		}
 
 		if (record_csv_.is_open()) {
 			record_csv_ << item.frame_id << ","
