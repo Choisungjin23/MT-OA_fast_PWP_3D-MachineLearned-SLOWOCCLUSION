@@ -78,14 +78,6 @@ def placeholder_image(shape, text):
     return img
 
 
-def load_image(path, fallback_shape):
-    img = cv2.imread(path)
-    if img is None:
-        h, w = fallback_shape
-        img = placeholder_image((h, w), "MISSING")
-    return img
-
-
 def resize_to_height(img, height):
     if img.shape[0] == height:
         return img
@@ -206,7 +198,7 @@ def main():
         info_lines = [
             f"idx {idx + 1}/{len(rows)} | sample_id {sample_id} | label {label_value}",
             f"labeled {labeled_count} | unlabeled {unlabeled_count}",
-            "keys: 1=occ 0=non s=skip n/d=next p/a=prev g=goto q=quit",
+            "keys: 1=occ 0=non  s=DEL(label)+next  n/d=next  p/a=prev  g=goto  q=quit",
         ]
         if missing_seg or missing_rgb:
             miss = []
@@ -226,30 +218,38 @@ def main():
         if key in (27, ord("q"), ord("Q")):
             break
 
-        if key in (ord("1"),):
+        # 1 = occlusion
+        if key == ord("1"):
             row["label"] = "1"
             save_csv(csv_path, fieldnames, rows)
             idx = min(idx + 1, len(rows) - 1)
             continue
 
-        if key in (ord("0"),):
+        # 0 = non-occlusion
+        if key == ord("0"):
             row["label"] = "0"
             save_csv(csv_path, fieldnames, rows)
             idx = min(idx + 1, len(rows) - 1)
             continue
 
+        # s = delete/clear label (set to -1), then go next
+        if key in (ord("s"), ord("S")):
+            row["label"] = "-1"
+            save_csv(csv_path, fieldnames, rows)
+            idx = min(idx + 1, len(rows) - 1)
+            continue
+
+        # next (no label change)
         if key in (ord("n"), ord("N"), ord("d"), ord("D"), 83):
             idx = min(idx + 1, len(rows) - 1)
             continue
 
+        # prev
         if key in (ord("p"), ord("P"), ord("a"), ord("A"), 81):
             idx = max(idx - 1, 0)
             continue
 
-        if key in (ord("s"), ord("S")):
-            idx = min(idx + 1, len(rows) - 1)
-            continue
-
+        # goto
         if key in (ord("g"), ord("G")):
             cv2.destroyWindow(args.window)
             try:

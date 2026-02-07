@@ -17,7 +17,7 @@ const std::string MODEL_PATH = PROJECT_PATH + "/resources/objects/" + MODEL_NAME
 //物体の初期位置。
 const float OBJ_INITIAL_X = 0.0f;
 const float OBJ_INITIAL_Y = 0.0f;
-const float OBJ_INITIAL_Z = 800.0f;
+const float OBJ_INITIAL_Z = 900.0f; //bunny 1000
 
 //////////////////////////////////////////////////////////
 ////////////計算関係のパラメータ//////////////////////////

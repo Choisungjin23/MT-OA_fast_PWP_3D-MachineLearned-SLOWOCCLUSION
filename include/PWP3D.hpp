@@ -7,9 +7,10 @@
 //#define DEBUG_OCCL_SEGMENTATION
 //#define OCCL_DATASET_MODE
 //#define OCCL_DEBUG_LOG// gpu debug log for occlusion detect
-#define OCCL_OCC_MASK_LOG
-#define OCCL_LR_MODEL_USE
-#define RECORD_FRAMES
+
+#define OCCL_OCC_MASK_LOG // c out for occlusion pixel ignored
+#define OCCL_LR_MODEL_USE // use logistic regression model for occlusion edge classification
+//#define RECORD_FRAMES //final recording with occlusion status
 
 #include "matplotlib-cpp.hpp"
 #include <vector>
@@ -175,54 +176,54 @@ struct OcclCandidateEdgeInfo {
 inline void LoadLRModel_Hardcoded(LRModel& m)
 {
     m.mean = {
-        2.3023475839820633f,
-        0.32446600512785767f,
-        4231.118977020014f,
-        370.33209785025946f,
-        0.11327456678391455f,
-        0.644397721257892f,
-        0.7911794756044164f,
-        0.40358248565089183f,
-        0.20366736724758708f,
-        0.19991511831277867f,
-        0.31537750318544255f,
-        0.19635498981434077f,
-        0.11902251327257163f
+        2.457787361816599f,
+        0.32720243942479876f,
+        4166.682072307119f,
+        383.3868803578084f,
+        0.11745096825945911f,
+        0.6296356580415592f,
+        0.7809372606478628f,
+        0.40650738171463885f,
+        0.2348093638634653f,
+        0.17169802570862205f,
+        0.2950656222269089f,
+        0.1898305652412491f,
+        0.10523505175212829f
     };
 
     m.stdv = {
-        1.8375662447963745f,
-        0.11215496976529792f,
-        1025.5082720363428f,
-        511.80570409084754f,
-        0.1880520216112348f,
-        0.13565805087894678f,
-        0.8552048685196068f,
-        0.14548591660263666f,
-        0.2701207307773554f,
-        0.2797414127681955f,
-        0.3534909750102331f,
-        0.1338390277563922f,
-        0.39613729582491175f
+        1.8158498741311202f,
+        0.1183976474440197f,
+        754.9568620218356f,
+        505.154114351686f,
+        0.1871838535071994f,
+        0.14314484967803948f,
+        0.7856613329872778f,
+        0.13695428957213132f,
+        0.27558228493717657f,
+        0.2727019746636472f,
+        0.3557132430151423f,
+        0.129228395691404f,
+        0.40076207248310175f
     };
 
     m.coef = {
-        0.24104859152898248f,
-        1.1335508434603865f,
-        -1.6258562482064678f,
-        2.8974283812826016f,
-        0.12256032769630358f,
-        0.13480206343570608f,
-        0.9125637686672153f,
-        -0.13890186865856888f,
-        0.5189871168371318f,
-        -0.5733712808078056f,
-        3.144688948313029f,
-        -0.49843954129893936f,
-        2.974543358181898f
+        0.10986434781986877f,
+        0.3031958577040242f,
+        -0.8828971128091394f,
+        3.071423087446483f,
+        -0.7637460792639913f,
+        0.047527801654911876f,
+        -0.4872305646210732f,
+        -1.6204546583204082f,
+        0.07338292472163302f,
+        -0.8879589404338121f,
+        2.651189715474152f,
+        2.00485333323287f,
+        1.706680990901475f
     };
 
-    m.intercept = -6.923190465930097f;
+    m.intercept = -0.35715753409738277f;
 
     std::cout << "[OCCL_LR] model loaded. valid=" << m.valid()
               << " intercept=" << m.intercept << std::endl;
@@ -272,7 +273,7 @@ private:
     void ColorConsistencyRefCPU(const cv::Mat& rgb_cpu,const cv::Mat& mask_cpu,const std::vector<float>& hist_ref,int bin_per_ch,float thresh_pf,cv::Mat& vis_out);
 	void ColorConsistencyRefGPU(const cv::Mat& rgb_cpu,const cv::Mat& mask_cpu,const std::vector<float>& hist_ref,int bin_per_ch,float thresh_pf,cv::Mat& vis_out);
 	void DistanceTransformBandGPU(const cv::Mat& mask_render_cpu,const cv::Mat& edge_cpu,cv::Mat& dist_map_out);
-	//void DebugOcclusionDump(const cv::Mat& frame_cpu,const cv::Mat& mask_render_cpu,const cv::Mat& edge_cpu,const std::vector<float>& fg_hist_ref,int bins_per_ch,float color_thresh_pf,const cv::Mat& occ_mask,const cv::Mat& debug_vis,float best_p,bool ok,int frame_id = -1,const char* out_dir = "occ_debug",bool show = true,bool save = false);
+	void DebugOcclusionDump(const cv::Mat& frame_cpu,const cv::Mat& mask_render_cpu,const cv::Mat& edge_cpu,const std::vector<float>& fg_hist_ref,int bins_per_ch,float color_thresh_pf,const cv::Mat& occ_mask,const cv::Mat& debug_vis,float best_p,bool ok,int frame_id = -1,const char* out_dir = "occ_debug",bool show = true,bool save = false);
     bool OcclusionEdgeSegmentation(const cv::Mat& mask_render_cpu,
 	const cv::Mat& edge_cpu,cv::Mat& occ_region_mask,cv::Mat& debug_vis,EdgeFeatureSample* out_feat = nullptr);
 	bool OcclCandidateEdge(const cv::Mat& rgb_cpu,const cv::Mat& mask_render_cpu,const cv::Mat& edge_cpu,const std::vector<float>& fg_hist_ref,int bins_per_ch,float color_thresh_pf,const LRModel& lr_model,float lr_threshold,cv::Mat& occ_region_mask_out,cv::Mat& debug_vis_out,float* out_best_p = nullptr);
@@ -794,7 +795,7 @@ void pwp3d::InitializeProcess()
 	ObjectPose = glm::mat4(1.0f);
 	ObjectPose = glm::translate(ObjectPose, glm::vec3(OBJ_INITIAL_X, OBJ_INITIAL_Y, OBJ_INITIAL_Z));; // driller
 	ObjectPose = glm::rotate(ObjectPose, float(M_PI) ,  glm::vec3( 0, 0, 1 ));; // driller
-	
+    //ObjectPose = glm::rotate(ObjectPose, glm::radians(90.0f), glm::vec3(1, 0, 0)); //bird (90 1,0,0) bunny(180 010),
 	cam1_level0.flag_initialize = 0;
 	cam1_level1.flag_initialize = 0;
 	cam1_level2.flag_initialize = 0;
@@ -1119,7 +1120,7 @@ inline void pwp3d::DistanceTransformBandGPU(
                         f32_bytes);
 }
 
-/*inline void pwp3d::DebugOcclusionDump(
+inline void pwp3d::DebugOcclusionDump(
     const cv::Mat& frame_cpu,
     const cv::Mat& mask_render_cpu,
     const cv::Mat& edge_cpu,
@@ -1187,29 +1188,29 @@ inline void pwp3d::DistanceTransformBandGPU(
     if (show) {
         //cv::imshow("occ_frame", frame_cpu);
         //cv::imshow("occ_mask", mask_bgr);
-        cv::imshow("occ_edge", edge_bgr);
-        cv::imshow("occ_dist", dist_color);
+        //cv::imshow("occ_edge", edge_bgr);
+        //cv::imshow("occ_dist", dist_color);
         //cv::imshow("occ_color", vis_color);
-        cv::imshow("occ_mask_out", occ_bgr);
-        cv::imshow("occ_ignored_overlay", ignored_overlay);
-        cv::imshow("occ_debug_vis", debug_annot);
-        cv::waitKey(1);
+       //cv::imshow("occ_mask_out", occ_bgr);
+        //cv::imshow("occ_ignored_overlay", ignored_overlay);
+        //cv::imshow("occ_debug_vis", debug_annot);
+        //cv::waitKey(1);
     }
 
     if (save) {
-        fs::create_directories(out_dir);
-        static int s_id = 0;
-        int id = (frame_id >= 0) ? frame_id : s_id++;
-        cv::imwrite(cv::format("%s/frame_%06d.png", out_dir, id), frame_cpu);
-        cv::imwrite(cv::format("%s/mask_%06d.png", out_dir, id), mask_bgr);
-        cv::imwrite(cv::format("%s/edge_%06d.png", out_dir, id), edge_bgr);
-        cv::imwrite(cv::format("%s/dist_%06d.png", out_dir, id), dist_color);
-        cv::imwrite(cv::format("%s/color_%06d.png", out_dir, id), vis_color);
-        cv::imwrite(cv::format("%s/occ_%06d.png", out_dir, id), occ_bgr);
-        cv::imwrite(cv::format("%s/ignored_%06d.png", out_dir, id), ignored_overlay);
-        cv::imwrite(cv::format("%s/debug_%06d.png", out_dir, id), debug_annot);
+        //fs::create_directories(out_dir);
+        //static int s_id = 0;
+        //int id = (frame_id >= 0) ? frame_id : s_id++;
+       // cv::imwrite(cv::format("%s/frame_%06d.png", out_dir, id), frame_cpu);
+        //cv::imwrite(cv::format("%s/mask_%06d.png", out_dir, id), mask_bgr);
+        //cv::imwrite(cv::format("%s/edge_%06d.png", out_dir, id), edge_bgr);
+        //cv::imwrite(cv::format("%s/dist_%06d.png", out_dir, id), dist_color);
+        //cv::imwrite(cv::format("%s/color_%06d.png", out_dir, id), vis_color);
+        //cv::imwrite(cv::format("%s/occ_%06d.png", out_dir, id), occ_bgr);
+        //cv::imwrite(cv::format("%s/ignored_%06d.png", out_dir, id), ignored_overlay);
+        //cv::imwrite(cv::format("%s/debug_%06d.png", out_dir, id), debug_annot);
     }
-}*/
+}
 
 bool pwp3d::OcclusionEdgeSegmentation(
     const cv::Mat& mask_render_cpu,
@@ -1832,7 +1833,7 @@ void pwp3d::TrackingProcess(Model& model, int level_num)
         cv::Mat gray_cpu, edge_cpu;
         
         // (1) 흑백 변환
-        cv::cvtColor(frame_cpu, gray_cpu, cv::COLOR_BGR2GRAY);
+        cv::cvtColor(frame_cpu, gray_cpu, cv::COLOR_RGB2GRAY);
 
         // (2) 노이즈 제거 (선택 사항: 속도가 중요하다면 생략 가능하지만, 추천함)
          //cv::GaussianBlur(gray_cpu, gray_cpu, cv::Size(3, 3), 0);
@@ -2270,7 +2271,7 @@ float best_p = 0.0f;
 bool ok = occl_lr_.valid() &&
           OcclCandidateEdge(frame_cpu, mask_render_cpu, edge_cpu,
                             fg_hist_ref_level1, bins_per_ch, 0.0015f,
-                            occl_lr_, 0.75f,
+                            occl_lr_, 0.7f,
                             occ_ml, dbg_ml, &best_p);
 
 // occlusion mask -> GPU (contour energy ignore)
@@ -2295,9 +2296,9 @@ if (cam1_level1.occ_mask_image) {
 }
 
 // Debug: remote면 show=false, save=true로 결과 확인
-/*DebugOcclusionDump(frame_cpu, mask_render_cpu, edge_cpu,
+DebugOcclusionDump(frame_cpu, mask_render_cpu, edge_cpu,
                    fg_hist_ref_level1, bins_per_ch, 0.0015f,
-                   occ_ml, dbg_ml, best_p, ok);*/
+                   occ_ml, dbg_ml, best_p, ok);
 
 	#ifdef RECORD_FRAMES
 	{
@@ -2322,10 +2323,10 @@ if (cam1_level1.occ_mask_image) {
 
 //std::cout << "[OCCL_ML] ok=" << ok << " best_p=" << best_p << std::endl;
 
-//cv::Mat dbg_big;
-//cv::resize(dbg_ml, dbg_big, cv::Size(), 3.0, 3.0, cv::INTER_NEAREST); // 3배 확대(픽셀 유지)
-//cv::imshow("Occ_ML_Candidates_BIG", dbg_big);
-//cv::waitKey(1);
+cv::Mat dbg_big;
+cv::resize(dbg_ml, dbg_big, cv::Size(), 3.0, 3.0, cv::INTER_NEAREST); // 3배 확대(픽셀 유지)
+cv::imshow("Occ_ML_Candidates_BIG", dbg_big);
+cv::waitKey(1);
 		  }               
 #endif
 
@@ -2756,32 +2757,60 @@ void pwp3d::RecordThreadMain()
 		fs::path full_mask_path = record_root_dir_ / "mask_full" / mask_name;
 		fs::path mask_vis_path = record_root_dir_ / "mask_vis" / mask_name;
 
-		cv::Mat bgr;
-		if (item.rgb.channels() == 3) {
-			cv::cvtColor(item.rgb, bgr, cv::COLOR_RGB2BGR);
-		} else {
-			bgr = item.rgb;
+		auto NormalizeMaskForSave = [](const cv::Mat& mask) -> cv::Mat {
+			if (mask.empty()) {
+				return cv::Mat();
+			}
+			cv::Mat gray;
+			if (mask.channels() == 1) {
+				gray = mask;
+			} else {
+				cv::cvtColor(mask, gray, cv::COLOR_RGB2GRAY);
+			}
+			cv::Mat u8;
+			if (gray.depth() == CV_8U) {
+				u8 = gray;
+			} else {
+				gray.convertTo(u8, CV_8U);
+			}
+			double minv = 0.0, maxv = 0.0;
+			cv::minMaxLoc(u8, &minv, &maxv);
+			if (maxv <= 1.0) {
+				cv::Mat scaled;
+				u8.convertTo(scaled, CV_8U, 255.0);
+				return scaled;
+			}
+			return u8;
+		};
+
+		cv::Mat bgr = item.rgb;
+		if (item.rgb.channels() == 4) {
+			cv::cvtColor(item.rgb, bgr, cv::COLOR_BGRA2BGR);
 		}
 
 		cv::imwrite(rgb_path.string(), bgr);
-		cv::imwrite(mask_path.string(), item.mask);
-		if (!item.full_mask.empty()) {
-			cv::imwrite(full_mask_path.string(), item.full_mask);
+		cv::Mat mask_save = NormalizeMaskForSave(item.mask);
+		cv::Mat full_mask_save = NormalizeMaskForSave(item.full_mask);
+		if (!mask_save.empty()) {
+			cv::imwrite(mask_path.string(), mask_save);
+		}
+		if (!full_mask_save.empty()) {
+			cv::imwrite(full_mask_path.string(), full_mask_save);
 		}
 
 		cv::Mat mask_vis;
-		if (!item.full_mask.empty() && !item.mask.empty()) {
+		if (!full_mask_save.empty() && !mask_save.empty()) {
 			cv::Mat occ_in_obj;
 			cv::Mat nonocc_mask;
-			cv::bitwise_and(item.full_mask, item.mask, occ_in_obj);
+			cv::bitwise_and(full_mask_save, mask_save, occ_in_obj);
 			cv::bitwise_not(occ_in_obj, nonocc_mask);
-			cv::bitwise_and(item.full_mask, nonocc_mask, nonocc_mask);
-			mask_vis = cv::Mat::zeros(item.full_mask.size(), CV_8UC3);
+			cv::bitwise_and(full_mask_save, nonocc_mask, nonocc_mask);
+			mask_vis = cv::Mat::zeros(full_mask_save.size(), CV_8UC3);
 			mask_vis.setTo(cv::Scalar(0, 255, 0), nonocc_mask);
 			mask_vis.setTo(cv::Scalar(0, 0, 255), occ_in_obj);
-		} else if (!item.mask.empty()) {
-			mask_vis = cv::Mat::zeros(item.mask.size(), CV_8UC3);
-			mask_vis.setTo(cv::Scalar(0, 0, 255), item.mask);
+		} else if (!mask_save.empty()) {
+			mask_vis = cv::Mat::zeros(mask_save.size(), CV_8UC3);
+			mask_vis.setTo(cv::Scalar(0, 0, 255), mask_save);
 		}
 		if (!mask_vis.empty()) {
 			cv::imwrite(mask_vis_path.string(), mask_vis);

@@ -1,0 +1,26 @@
+Traceback (most recent call last):
+  File "annotate_hrlu.py", line 520, in <module>
+    if not load_frame():
+  File "annotate_hrlu.py", line 407, in load_frame
+    ov = overlay_mask(rgb, msk, alpha=0.35)
+  File "annotate_hrlu.py", line 43, in overlay_mask
+    overlay[idx] = cv2.addWeighted(overlay[idx], 1 - alpha, red[idx], alpha, 0)
+TypeError: int() argument must be a string, a bytes-like object or a number, not 'NoneType'
+liuk2@liu-k2:~/デスクトップ/choi sungjin/Fast_PWP3D_complete_edge counting_occlusiondetection make it still/build$ python3 annotate_hrlu.py 
+Start frame id? (Enter=resume): 
+[START] Resume -> first unlabeled frame_id=779
+[PATH] DATA_DIR: /home/liuk2/デスクトップ/choi sungjin/Fast_PWP3D_complete_edge counting_occlusiondetection make it still/build/recordings/session_bird
+[PATH] OUT_ANN : /home/liuk2/デスクトップ/choi sungjin/Fast_PWP3D_complete_edge counting_occlusiondetection make it still/build/recordings/session_bird/annotations.csv
+[PATH] OUT_PERF: /home/liuk2/デスクトップ/choi sungjin/Fast_PWP3D_complete_edge counting_occlusiondetection make it still/build/recordings/session_bird/per_frame_errors.csv
+[PATH] OUT_SUM : /home/liuk2/デスクトップ/choi sungjin/Fast_PWP3D_complete_edge counting_occlusiondetection make it still/build/recordings/session_bird/metrics_summary.csv
+Traceback (most recent call last):
+  File "annotate_hrlu.py", line 520, in <module>
+    if not load_frame():
+  File "annotate_hrlu.py", line 407, in load_frame
+    ov = overlay_mask(rgb, msk, alpha=0.35)
+  File "annotate_hrlu.py", line 43, in overlay_mask
+    overlay[idx] = cv2.addWeighted(overlay[idx], 1 - alpha, red[idx], alpha, 0)
+TypeError: int() argument must be a string, a bytes-like object or a number, not 'NoneType'
+
+//occlusion detection percentage and video
+//occlusion pose estimation error log
