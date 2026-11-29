@@ -2,23 +2,28 @@
 
 A research implementation of real-time 6-DoF object tracking from a single XIMEA camera. The tracker aligns a known 3D mesh to live images. A logistic-regression classifier identifies likely occlusion boundaries so that the estimated occluded pixels can be excluded from the pose update at one pyramid level.
 
-## Start here
+## Quick start
 
-| Goal | Instructions |
-| --- | --- |
-| Build the tracker, calibrate a camera, and track a physical object | [Setup and operation](docs/setup.md) |
-| Understand the pose update and occlusion classifier | [Method and experiment workflow](docs/occlusion-workflow.md#tracking-and-occlusion) |
-| Collect examples, label edges, or measure image-space tracking error | [Data collection and evaluation](docs/occlusion-workflow.md#collect-and-label-edge-candidates) |
+The live tracker runs on a **native Linux workstation with an NVIDIA GPU and one XIMEA camera**. From Windows, you can use PowerShell to connect to the workstation. The offline labeling tools also run directly on Windows. [Windows setup](docs/setup.md#access-the-linux-host-from-windows) · [Offline tools](docs/occlusion-workflow.md#offline-tools-on-windows)
 
-The C++ tracker targets a **native Linux workstation with an NVIDIA GPU, a working CUDA–OpenGL desktop session, and one XIMEA camera**. From Windows, use PowerShell to access the Linux host. The offline Python labeling and evaluation tools can run directly on Windows with previously recorded data. See [platform requirements](docs/setup.md#platform-and-dependencies) before installing packages.
+**1. Get the code.** On the Linux workstation, run:
 
-## First tracking session
+```bash
+git clone https://github.com/Choisungjin23/MT-OA_fast_PWP_3D-MachineLearned-SLOWOCCLUSION.git
+cd MT-OA_fast_PWP_3D-MachineLearned-SLOWOCCLUSION
+```
 
-1. Follow [Setup and operation](docs/setup.md) to install the dependencies and build the `main` target. The build uses legacy CUDA texture references and expects CUDA under `/usr/local/cuda`.
-2. Prepare the camera calibration and initial mesh pose. The source defaults to the bundled `kendama` mesh, and the physical object should be fully visible for the first alignment.
-3. Launch `./main` from the repository's `build/` directory. The application finds shaders, meshes, and calibration relative to that working directory.
-4. With the tracker window focused, press **R** to reset the pose, **B** to render the predicted silhouette, and **P** to start tracking once the silhouette aligns. Press **Esc** to exit. The default build also switches modes on a timer.
-5. Check the overlay in the tracker window. During tracking, the `Occ_ML_Candidates_BIG` window shows the occlusion visualization. A successful accepted mask also produces `[OCCL_MASK] applied pixels=…` in the terminal.
+**2. Build and calibrate.** Install the dependencies, build the `main` target, and set the `cam1` calibration and initial mesh pose for your setup. The default mesh is `kendama`. [Build instructions](docs/setup.md#build-the-tracker) · [Camera and object setup](docs/setup.md#configure-your-camera-and-object)
+
+**3. Start the tracker.** Open a terminal in the workstation’s NVIDIA-backed graphical desktop. From the repository root, run:
+
+```bash
+mkdir -p build/obj_pose_data
+cd build
+./main
+```
+
+**4. Align and track.** Keep the object fully visible. With the tracker window focused, press **R** to reset the pose, then **B** to show the projected silhouette. Once it aligns with the object, press **P** to start tracking. Press **Esc** to exit. The default build also switches modes on a timer. [Controls and outputs](docs/setup.md#run-a-tracking-session)
 
 ## How it works
 
