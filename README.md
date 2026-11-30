@@ -2,6 +2,15 @@
 
 A research implementation of real-time 6-DoF object tracking from a single XIMEA camera. The tracker aligns a known 3D mesh to live images. A logistic-regression classifier identifies likely occlusion boundaries so that the estimated occluded pixels can be excluded from the pose update at one pyramid level.
 
+## Demonstration Video
+
+The following video demonstrates the MT-OA Fast-PWP3D tracking system, 
+designed for robust real-time 3D object tracking under occlusion.
+
+[![MT-OA Fast-PWP3D Demonstration](https://img.youtube.com/vi/QhIUeO6H-2o/0.jpg)](https://www.youtube.com/watch?v=QhIUeO6H-2o)
+
+*Click the thumbnail above to watch the demonstration on YouTube.*
+
 ## Quick start
 
 The live tracker runs on a **native Linux workstation with an NVIDIA GPU and one XIMEA camera**. From Windows, you can use PowerShell to connect to the workstation. The offline labeling tools also run directly on Windows. [Windows setup](docs/setup.md#access-the-linux-host-from-windows) · [Offline tools](docs/occlusion-workflow.md#offline-tools-on-windows)
